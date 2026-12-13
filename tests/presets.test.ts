@@ -67,6 +67,11 @@ test("a team made from the shipped preset is valid and savable with nothing chos
   );
 });
 
+test("the Dev Team lead plans first and the preset is valid", () => {
+  assert.match(REFERENCE_TEAM.team.lead.instructions ?? "", /read the plan first/i);
+  assert.deepEqual(gateIssues(validateTeam(REFERENCE_TEAM.team), "save"), []);
+});
+
 test("the shipped preset's writers are available to the lead", () => {
   const writers = REFERENCE_TEAM.team.members.filter((member) => member.writes).map((member) => member.name);
   assert.deepEqual(writers, ["Engineer", "Senior Dev"]);

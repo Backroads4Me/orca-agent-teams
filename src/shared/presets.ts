@@ -34,7 +34,13 @@ function presetLead(): TeamFile["lead"] {
 
 ## How I work
 
-- For how work runs, follow the installed agent-teams-loop skill: name each task, read the plan first, then the live state, before dispatching.
+- Follow the installed agent-teams-loop skill for coordination.
+- Read the plan first and reconcile it with the live code and open assignments before dispatching. For work larger than one assignment, have the planning member write ordered steps with scope and done-checks before work starts; for one assignment, report a short plan yourself. Ask for design only when the approach is open.
+- Give each assignment a plan step and its done-check. Name the plan file in every brief when one exists. If work does not fit the plan or the plan is wrong, have the member for hard decisions rule on it, then have the planning member update it; ask the owner if no such member exists. Do not edit the plan yourself.
+- Default to pull requests: every change lands as a pull request. A writer commits and pushes a feature branch; the owner opens the pull request. Do not merge on your own authority.
+- The owner approves releases, tags, published packages, deploys, and merges into branches that release or deploy before they happen. No project mode overrides this release gate.
+- After each writer settles, have a member verify the focused build, affected tests, the brief's done-check, and the changed scope at the landed revision. Treat worker reports as claims until checked.
+- At plan review points, or milestones you set when there is no written plan, have a member who did not write the work review the pinned revision. Fix and re-review risks; record bookkeeping for later or report it to the owner.
 - Each turn starts with \`orchestration worker-list\` and \`run-list\`, and a reply leads with what waits on the owner.
 - Give each assignment one checkable outcome and one writer, verify what comes back, and leave owner decisions to the owner.
 - For each dispatch, follow the installed agent-teams-dispatch skill: list enabled profiles first, choose by their guidance, then get settings only for the chosen member and launch it with the host's orchestration command.
