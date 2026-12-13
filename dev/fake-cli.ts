@@ -132,9 +132,10 @@ function script(command: FakeCommand, answers: FakeAnswers, paths: { calls: stri
   return [
     "#!/bin/sh",
     // The call is logged first, so it is on the record whichever way it is answered.
-    `printf '%s' ${q(command)} >> ${log}`,
-    `for a in "$@"; do printf '%s' ${q(ARG_SEP)} >> ${log}; printf '%s' "$a" >> ${log}; done`,
-    `printf '%s' ${q(CALL_SEP)} >> ${log}`,
+    `record=${q(command)}`,
+    `for a in "$@"; do record="$record"${q(ARG_SEP)}"$a"; done`,
+    `record="$record"${q(CALL_SEP)}`,
+    `printf '%s' "$record" >> ${log}`,
     // A responder decides at call time and owns the answer entirely.
     `if [ -x ${q(paths.responder)} ]; then exec ${q(paths.responder)} "$@"; fi`,
     answerBlock(command, answers, paths.counterDir),
