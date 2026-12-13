@@ -960,9 +960,11 @@ test("plugin check does not query or change a bot", async () => {
   }
 });
 
-test("Install writes all skills only inside the selected bot", async () => {
+test("Install writes bot skills without changing the shared editing skill", async () => {
   const subject = await world();
   try {
+    const shared = join(subject.home, ".agents", "skills", "agent-teams-edit", "SKILL.md");
+    const sharedBefore = readFileSync(shared, "utf8");
     const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
     assert.equal(confirmed.state, "confirm");
     if (confirmed.state !== "confirm") return;
@@ -975,9 +977,9 @@ test("Install writes all skills only inside the selected bot", async () => {
     ]) {
       assert.equal(readFileSync(path, "utf8"), `---\nname: ${name}\n---\n\nDispatch guidance.\n`);
     }
-    for (const root of [".agents", ".claude"]) {
-      assert.equal(existsSync(join(subject.home, root, "skills")), false);
-    }
+    assert.equal(readFileSync(shared, "utf8"), sharedBefore);
+    assert.equal(existsSync(join(subject.home, ".agents", "skills", "agent-teams-dispatch")), false);
+    assert.equal(existsSync(join(subject.home, ".claude", "skills")), false);
   } finally {
     subject.dispose();
   }

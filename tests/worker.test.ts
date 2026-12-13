@@ -51,7 +51,7 @@ import {
 import { SAVE_DOCUMENT_REQUEST, WORKER_REQUESTS, type TeamList } from "../src/shared/protocol.ts";
 import { mockOrca } from "./worker-host.ts";
 import { realReadFs, recordingWriteFs, refusedTeamText, validTeam, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
-import { MCP_SERVER_FILE, TEAM_CLI_FILE } from "../src/shared/paths.ts";
+import { MCP_SERVER_FILE, SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE } from "../src/shared/paths.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
 import { fileHash } from "../src/worker/save-team.ts";
 
@@ -240,6 +240,52 @@ test("with the guard off, the same activation installs the copy and asks it whet
     assert.ok(fs.writes().length > 0, "the copy was written");
     assert.ok(probed >= 1, "and the copy was probed");
     assert.ok(result.stablePath !== undefined && readFileSync(result.stablePath, "utf8").includes("the server bytes"));
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the stable install makes the editing skill and CLI available in the shared skills root", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    const deps = depsFor(tree);
+    const skillDir = join(tree.dir, ".agents", "skills", SKILL_NAME);
+    const first = await runCheck(deps);
+    assert.equal(first.install.status, "installed");
+    assert.match(readFileSync(join(skillDir, SKILL_FILE), "utf8"), /the skill text/);
+    assert.match(readFileSync(join(skillDir, TEAM_CLI_FILE), "utf8"), /the team cli/);
+    assert.match(readFileSync(join(tree.dir, ".orca", "scripts", "agent-teams", TEAM_CLI_FILE), "utf8"), /the team cli/);
+    assert.deepEqual(first.status.problems, []);
+
+    const second = await runCheck(deps);
+    assert.equal(second.install.status, "unchanged");
+    assert.deepEqual(second.status.problems, []);
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the stable install reports and preserves a foreign shared CLI", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    const cli = tree.write(join(".agents", "skills", SKILL_NAME, TEAM_CLI_FILE), "foreign CLI\n");
+    const check = await runCheck(depsFor(tree));
+    assert.equal(readFileSync(cli, "utf8"), "foreign CLI\n");
+    assert.ok(check.status.problems.some((line) => line.includes(cli) && line.includes("ownership")));
+    assert.ok(existsSync(join(tree.dir, ".agents", "skills", SKILL_NAME, SKILL_FILE)));
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the stable install reports a shadowed editing skill without writing shared files", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    const shadow = tree.write(join(".pi", "agent", "skills", SKILL_NAME, SKILL_FILE), "other skill\n");
+    const check = await runCheck(depsFor(tree));
+    assert.ok(check.status.problems.some((line) => line.includes(SKILL_NAME) && line.includes("pi reads")));
+    assert.equal(readFileSync(shadow, "utf8"), "other skill\n");
+    assert.equal(existsSync(join(tree.dir, ".agents", "skills", SKILL_NAME)), false);
   } finally {
     tree.remove();
   }

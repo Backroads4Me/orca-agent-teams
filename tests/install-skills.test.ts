@@ -14,7 +14,7 @@ import { realReadFs, recordingWriteFs, validTeamText, type RecordingWriteFs } fr
 /** The shipped skill the lead reads. Its folder name is the plugin's name plus its own. */
 const DISPATCH_SKILL_NAME = "agent-teams-dispatch";
 
-/** The skill names formerly installed under shared roots. */
+/** The shipped skills used by these fixtures. */
 const PLUGIN_SKILLS = [DISPATCH_SKILL_NAME, SKILL_NAME];
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -98,7 +98,7 @@ test("a plugin check installs no skill at either location and writes nothing", a
   }
 });
 
-test("worker checks never create or change shared skills", async () => {
+test("worker checks install the editing skill and leave other shared skills alone", async () => {
   const home = tempTree("agent-teams-install-skills-");
   const fs = recordingWriteFs();
   try {
@@ -106,11 +106,13 @@ test("worker checks never create or change shared skills", async () => {
     const deps = depsFor(home, fs);
     const first = await runCheck(deps);
     assert.equal(first.install.status, "installed");
+    const editing = skillFile(home, SKILL_NAME);
     const paths = [
-      skillFile(home, SKILL_NAME),
       skillFile(home, DISPATCH_SKILL_NAME),
       claudeSkillFile(home, DISPATCH_SKILL_NAME),
     ];
+    assert.ok(readFileSync(editing, "utf8").includes(shippedText(SKILL_NAME).slice(0, 100)));
+    assert.ok(readFileSync(join(home.dir, SHARED_SKILLS_DIR_NAME, "skills", SKILL_NAME, TEAM_CLI_FILE), "utf8").includes("the team cli"));
     for (const path of paths) assert.equal(existsSync(path), false);
     for (const path of paths) home.write(path.slice(home.dir.length + 1), "Existing skill\n");
     fs.records.length = 0;

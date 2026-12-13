@@ -50,7 +50,7 @@ import type { OrcaWorkerApi, PanelRequestContext } from "orca/worker";
 
 import { type Env } from "../shared/cli.ts";
 import { LEAD_NAME_FALLBACK, MEMBER_ENABLED_DEFAULT } from "../shared/defaults.ts";
-import { TEAM_FILE_SUFFIX, emptyNameRefusal, fullPathRefusal, teamFileSuffixRefusal, teamsDir, typedTeamFile } from "../shared/paths.ts";
+import { SKILL_NAME, TEAM_CLI_FILE, TEAM_FILE_SUFFIX, emptyNameRefusal, fullPathRefusal, teamFileSuffixRefusal, teamsDir, typedTeamFile } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
 import {
   codePresetProvider,
@@ -101,7 +101,7 @@ import {
 } from "../shared/protocol.ts";
 import { botToolLines, bundledServerBytes, installStableCopy, judgeOwnership, probeStableServer, stableCopyPath, type Ownership, type ProbeResult } from "./mcp-copy.ts";
 import { confirmBotInstall, installToBot, listBots } from "./bot-install.ts";
-import { bundledSkillBytes, bundledTeamCliBytes, installTeamCli } from "./skill-copy.ts";
+import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
 import { fileHash, saveGateIssues, saveTeam } from "./save-team.ts";
 import {
@@ -573,6 +573,21 @@ export async function runCheck(deps: WorkerDeps, target?: ReadTarget, agentFacts
       if (cli.status === "refused" || cli.status === "unverified" || cli.status === "blocked") problems.push(`${cli.path}: ${cli.reason ?? "the team CLI could not be installed"}`);
     } catch (error) {
       problems.push(`the team CLI could not be installed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    try {
+      const skill = installSkillSet({ skill: deps.skillBytes(SKILL_NAME), ownership: PLUGIN_OWNERSHIP, roots: deps.roots, fs: deps.writeFs });
+      problems.push(...skill.problems);
+      if (skill.skill.status === "installed" || skill.skill.status === "unchanged") {
+        const cli = installTeamCli({
+          teamCli: deps.teamCliBytes(),
+          ownership: PLUGIN_OWNERSHIP,
+          path: join(dirname(skill.skill.path), TEAM_CLI_FILE),
+          fs: deps.writeFs,
+        });
+        if (cli.status === "refused" || cli.status === "unverified" || cli.status === "blocked") problems.push(`${cli.path}: ${cli.reason ?? "the shared team CLI could not be installed"}`);
+      }
+    } catch (error) {
+      problems.push(`the shared editing skill or team CLI could not be installed: ${error instanceof Error ? error.message : String(error)}`);
     }
     // The path is opened a second time here, after any read-back above. What this proves is that a
     // file answered at this moment, not that the bytes about to be executed are the bytes that were
