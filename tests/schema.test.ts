@@ -290,21 +290,33 @@ test("a lead carrying whenToUse is refused at lead.whenToUse", () => {
   assert.match(issueAt(validateTeam(team, host()), "lead.whenToUse").message, /never chosen by itself/);
 });
 
-test("a team with no enabled auto member that writes is refused at members", () => {
+test("a team with no enabled auto member is refused at members", () => {
   const team = base();
-  team.members = [architect()];
-  assert.match(issueAt(validateTeam(team, host()), "members").message, /writes: true/);
+  team.members = [{ ...architect(), selection: "named-only" }];
+  team.fallbacks = [];
+  assert.match(issueAt(validateTeam(team, host()), "members").message, /at least one enabled member with selection auto/);
 });
 
-test("a writer that is disabled or named-only leaves the team with no one to dispatch to", () => {
-  const hidden = withMember(base(), 1, { ...engineer(), enabled: false });
-  assert.ok(paths(validateTeam(hidden, host())).includes("members"), "a hidden writer is not available to the lead");
+test("a read-only team with an enabled auto member can be dispatched to", () => {
+  const team = base();
+  team.members = [architect(), researcher()];
 
-  const namedOnly = withMember(base(), 1, { ...engineer(), selection: "named-only" });
-  assert.ok(paths(validateTeam(namedOnly, host())).includes("members"), "a named-only writer is not available to the lead");
+  const result = validateTeam(team, host());
+  assertClean(result);
+  assert.ok(!paths(result).includes("members"), "read-only members still count as dispatch targets");
+});
 
-  const secondWriter = withMember(base(), 2, { ...researcher(), writes: true });
-  assertClean(validateTeam(secondWriter, host()));
+test("a member that is disabled or named-only leaves the team with no one to dispatch to", () => {
+  const hidden = base();
+  hidden.members = [{ ...architect(), enabled: false }];
+  assert.ok(paths(validateTeam(hidden, host())).includes("members"), "a hidden member is not available to the lead");
+
+  const namedOnly = base();
+  namedOnly.members = [{ ...architect(), selection: "named-only" }];
+  assert.ok(paths(validateTeam(namedOnly, host())).includes("members"), "a named-only member is not available to the lead");
+
+  const secondAutoMember = withMember(base(), 2, { ...researcher() });
+  assertClean(validateTeam(secondAutoMember, host()));
 });
 
 test("lead.bot must be the bot's Orca id, as orca-ide bot list reports it", () => {
@@ -824,8 +836,7 @@ test("blank text is refused once at its path, by the shape and not again by a ru
 // ---------------------------------------------------------------- the two enums and the empty effort list
 
 test("selection is auto or named-only, and auto is the value that lets the lead choose", () => {
-  // Checked on a reader: Engineer is the team's only writer, and changing a writer's
-  // selection trips the rule the next test pins rather than this one.
+  // Checked on a read-only member while Architect remains an enabled auto dispatch target.
   for (const selection of ["auto", "named-only"] as const) {
     const team = withMember(base(), 2, { ...researcher(), selection });
     assertClean(validateTeam(team, host()), `selection: ${selection}`);
@@ -835,14 +846,17 @@ test("selection is auto or named-only, and auto is the value that lets the lead 
   assert.ok(paths(validateTeam(team, host())).includes("members.2.selection"), "a third value is refused at the key");
 });
 
-test("an auto writer stays available to the lead while a named-only one does not", () => {
+test("an enabled auto member stays available to the lead while a named-only one does not", () => {
   // `auto` is not merely accepted: it is the only selection that satisfies the rule that a
-  // team needs someone the lead can send work to, so a schema that dropped it would show up
-  // here as a team with no dispatchable writer.
-  const onlyAuto = withMember(withMember(base(), 1, { ...engineer(), selection: "auto" }), 2, { ...researcher(), selection: "named-only" });
-  assertClean(validateTeam(onlyAuto, host()), "the auto writer is the one the rule is looking for");
-  const noneAuto = withMember(withMember(base(), 1, { ...engineer(), selection: "named-only" }), 2, { ...researcher(), selection: "named-only" });
-  assert.ok(paths(validateTeam(noneAuto, host())).includes("members"), "with no auto writer the team has no one to dispatch to");
+  // team needs someone the lead can send work to, so an auto read-only member must count.
+  const onlyAuto = base();
+  onlyAuto.members = [{ ...architect(), selection: "auto" }];
+  onlyAuto.fallbacks = [];
+  assertClean(validateTeam(onlyAuto, host()), "the auto read-only member is dispatchable");
+  const noneAuto = base();
+  noneAuto.members = [{ ...architect(), selection: "named-only" }];
+  noneAuto.fallbacks = [];
+  assert.ok(paths(validateTeam(noneAuto, host())).includes("members"), "with no auto member the team has no one to dispatch to");
 });
 
 test("the lead's project mode is one of the three the host has, and no fourth", () => {

@@ -332,7 +332,7 @@ export function structureRules(input: unknown): StructureIssue[] {
     if (key && isRecord(member) && member.pinned === true) pinnedKeys.add(key);
   }
 
-  let hasEnabledAutoWriter = false;
+  let hasEnabledAutoMember = false;
   members.forEach((member, index) => {
     if (!isRecord(member)) return;
     const at = (field: string) => `members.${index}.${field}`;
@@ -379,16 +379,15 @@ export function structureRules(input: unknown): StructureIssue[] {
     }
 
     if (
-      member.writes === true &&
       member.enabled !== false &&
       (member.selection === undefined || member.selection === SELECTION_DEFAULT)
     ) {
-      hasEnabledAutoWriter = true;
+      hasEnabledAutoMember = true;
     }
   });
 
-  if (members.length > 0 && !hasEnabledAutoWriter) {
-    issues.push({ path: "members", message: "a team needs at least one enabled member with selection auto and writes: true for the lead to send work to" });
+  if (members.length > 0 && !hasEnabledAutoMember) {
+    issues.push({ path: "members", message: "a team needs at least one enabled member with selection auto for the lead to send work to" });
   }
 
   const fallbacks = Array.isArray(input.fallbacks) ? input.fallbacks : [];

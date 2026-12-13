@@ -302,25 +302,24 @@ test("a mis-named file is read, and never written", async () => {
   );
 });
 
-test("the save gate refuses to switch off the last member the lead can send work to", async () => {
+test("the save gate refuses to switch off every member the lead can send work to", async () => {
   const { deps, tree } = await aimTree();
-  // A file the naming rule is content with, so a refusal here can only come from the other
-  // rule the write rows check. Engineer is the fixture's only member with `writes: true` and
-  // the default auto selection: switching it off would leave a team with no one to send to.
+  // A file the naming rule is content with, so a refusal here can only come from the member
+  // availability rule. Switching off every member leaves the lead with no one to send work to.
   const path = tree.write("writable.team.json", validTeamText());
   const before = readFileSync(path);
   const writes = recordingWriteFs();
   const doc = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-  const writer = (doc["members"] as Record<string, unknown>[]).find((member) => member["name"] === "Engineer");
-  assert.ok(writer !== undefined, "the fixture lost the member this save switches off");
-  writer["enabled"] = false;
+  for (const member of doc["members"] as Record<string, unknown>[]) {
+    member["enabled"] = false;
+  }
   const result = saveDocument(deps({ writeFs: writes }), { baseHash: fileHash(readFileSync(path, "utf8")), doc, target: { path } });
 
   assert.equal(result.status, "refused", "the switch left the team with no member the lead can send work to");
   const reason = result.reason ?? "";
   assert.match(
     reason,
-    /at least one enabled member with selection auto and writes: true/,
+    /at least one enabled member with selection auto for the lead to send work to/,
     `the refusal did not name the enabled-member rule: ${reason}`,
   );
   assert.ok(reason.endsWith(`. ${FILE_LEFT_AS_IT_IS}`), `the refusal did not say what became of the file: ${reason}`);

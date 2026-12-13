@@ -199,7 +199,7 @@ test("validate treats a whitespace-only agent as no agent, the way the validator
 test("a team whose members are all switched off has nobody to dispatch", async () => {
   // `enabled: false` hides a member from the lead. With every member switched off the file
   // holds nobody the lead could send, whatever settings those hidden members carry, and the
-  // structure rules refuse the file outright for having no enabled member to write with.
+  // structure rules refuse the file because no enabled auto member remains.
   const team = createBlankAgentTeam();
   for (const member of team.members) {
     member.enabled = false;
@@ -208,7 +208,7 @@ test("a team whose members are all switched off has nobody to dispatch", async (
   const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
   const run = await each.run(["validate", "--file", each.target]);
   assert.equal(run.code, EXIT_INVALID, "a file whose every member is hidden is refused, not called clean");
-  assert.match(run.out, /a team needs at least one enabled member with selection auto and writes: true/);
+  assert.match(run.out, /a team needs at least one enabled member with selection auto for the lead to send work to/);
   assert.doesNotMatch(run.out, / is clean/);
   each.tree.remove();
 });
