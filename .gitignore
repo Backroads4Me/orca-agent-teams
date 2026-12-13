@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.orca/types/
+*.log
+local/
+dev-docs/

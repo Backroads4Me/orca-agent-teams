@@ -1,0 +1,25 @@
+{
+  "name": "orca-agent-teams",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "An Orca plugin for building teams of agents, run by a lead bot.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "setup": "sh dev/orca-cli.sh plugin types .",
+    "build": "node build.mjs",
+    "typecheck": "tsc -p .",
+    "test": "sh dev/orca-cli.sh plugin test .",
+    "validate": "sh dev/orca-cli.sh plugin validate . --json",
+    "teams": "node tools/check-teams.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3",
+    "zod": "4.6.7"
+  }
+}

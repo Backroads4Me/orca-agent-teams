@@ -1,0 +1,67 @@
+{
+  "manifestVersion": 2,
+  "id": "agent-teams",
+  "name": "Agent Teams",
+  "version": "0.1.0",
+  "description": "Build teams of agents for any kind of work: members with instructions, when to use them, agent, model and effort, run by a lead bot that follows the team's own rules.",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.276"
+  },
+  "pluginApi": 1,
+  "execution": "trusted-worker",
+  "main": "dist/worker.mjs",
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "notifications:show" },
+    { "kind": "storage:own" }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "profiles",
+        "title": "Agent Teams",
+        "icon": "bot",
+        "entry": "dist/panel.mjs",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "agent-teams.openTeam",
+        "title": "Agent Teams: Open Team File"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "team",
+        "title": "Team",
+        "extensions": [".team.json"],
+        "entry": "dist/team-editor.html",
+        "priority": "option"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "status",
+        "text": "Profiles: not checked",
+        "icon": "bot",
+        "tone": "neutral",
+        "tooltip": "Agent Teams",
+        "command": "agent-teams.openTeam"
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "agent-teams",
+        "command": "node",
+        "args": [
+          "--input-type=module",
+          "-e",
+          "const o=await import('node:os'),p=await import('node:path'),u=await import('node:url');import(u.pathToFileURL(p.join(o.homedir(),'.orca','scripts','agent-teams','mcp-server.mjs')).href).then((m)=>m.main()).catch((e)=>{process.stderr.write('agent-teams: '+(e instanceof Error?e.message:String(e))+'\\n');process.exit(1)})"
+        ]
+      }
+    ]
+  }
+}

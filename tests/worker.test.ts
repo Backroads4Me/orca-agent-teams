@@ -1,0 +1,1239 @@
+// The worker: the status line, the guard, and the two rules that keep a check honest.
+//
+// The guard is the load-bearing one. `orca-ide plugin check` loads the worker into a mock
+// host on whatever machine the check runs on, and a worker that installed its MCP server or
+// started a probe at that moment would be changing the host during a check. So the tests
+// here run activation under all three variables and assert the writer was never asked for
+// anything - and then run it again with the guard off, so "zero writes" is a measurement and
+// not a tautology.
+//
+// The second rule is the count. The status line shows the number of problems, and what counts
+// as one is decided here: structure issues and a dead stable copy, never an unverified host
+// rule. A team written on one machine and read on another would otherwise show every owner a
+// wall of problems about a team that is fine.
+//
+// The third is the writer: exactly one module under `src/**` may hold the fs write APIs,
+// because the spy above only means something while nothing else can write.
+
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { hostname, userInfo } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+
+import { mountWorker } from "orca/testing";
+
+import { tempTree, type TempTree } from "../dev/fixtures.ts";
+import { entryKindOfLstatError, GUARDED_WRITE_APIS } from "../src/worker/fs-writer.ts";
+import {
+  OPEN_TEAM_SENTENCE,
+  OPEN_TEAM_COMMAND,
+  PLUGIN_OWNERSHIP,
+  RECHECK_REQUEST,
+  STATUS_BAR_ID,
+  STATUS_REQUEST,
+  TEAM_LIST_REQUEST,
+  TEAM_STATUS_REQUEST,
+  activateWorker,
+  checkingStatus,
+  readHostFacts,
+  resolveTeamFile,
+  runCheck,
+  statusFrom,
+  teamAnswer,
+  underPluginCheck,
+  type SetMemberResult,
+  type TeamAnswer,
+  type WorkerDeps,
+  type WorkerStatus,
+} from "../src/worker/main.ts";
+import { SAVE_DOCUMENT_REQUEST, WORKER_REQUESTS, type TeamList } from "../src/shared/protocol.ts";
+import { mockOrca } from "./worker-host.ts";
+import { realReadFs, recordingWriteFs, refusedTeamText, validTeam, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
+import { MCP_SERVER_FILE, TEAM_CLI_FILE } from "../src/shared/paths.ts";
+import { nodeWriteFs } from "../src/worker/fs-writer.ts";
+import { fileHash } from "../src/worker/save-team.ts";
+
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const manifest = JSON.parse(readFileSync(join(repoRoot, "orca-plugin.json"), "utf8")) as {
+  id: string;
+  name: string;
+  version: string;
+  contributes?: { statusBarItems?: { id: string; text: string }[]; commands?: { id: string }[] };
+};
+
+
+function depsFor(tree: TempTree, overrides: Partial<WorkerDeps> = {}): WorkerDeps {
+  return {
+    env: {},
+    cwd: tree.dir,
+    // A directory of the plugin's own that no test writes into, so step 4 of the order - the
+    // `team.json` beside the running file - stays inert and every row keeps answering from the
+    // lever that row actually set.
+    selfDir: join(tree.dir, "plugin-self"),
+    roots: { home: tree.dir, orcaRoot: join(tree.dir, ".orca") },
+    readFs: realReadFs,
+    writeFs: recordingWriteFs(),
+    serverBytes: () => new TextEncoder().encode("the server bytes\n"),
+    // Each shipped skill is answered for by its own folder name, so an install writes the guidance
+    // of the folder it is installing rather than one skill's bytes under two names.
+    skillBytes: (name) => new TextEncoder().encode(`---\nname: ${name}\ndescription: The guidance a session reads.\n---\n\nthe skill text\n`),
+    teamCliBytes: () => new TextEncoder().encode("#!/usr/bin/env node\nconsole.log(\"the team cli\");\n"),
+    probe: async () => ({ ok: true, protocolVersion: "2024-11-05", serverName: "agent-teams" }),
+    hostFacts: () => ({ home: tree.dir, hostName: "testbox", userName: "tester", unavailable: [] }),
+    ...overrides,
+  };
+}
+
+function teamFile(tree: TempTree, text: string): string {
+  return tree.write("work.team.json", text);
+}
+
+const VALID_TEAM = `${JSON.stringify(
+  {
+    schemaVersion: 1,
+    team: { name: "Test team" },
+    // Every slot its author is asked to fill: this is the fixture that means "a team with nothing
+    // to report", and a blank `agent` is an entry the rules report, which would put this file in
+    // the reported reading instead of the clean one. The lead fills its bot and asks for no
+    // agent: Orca runs the bot on the agent in the bot's own bot.json.
+    lead: { name: "Lead", bot: "lead-bot" },
+    members: [
+      { name: "Engineer", whenToUse: "Writes the change, runs the tests and pushes the branch.", agent: "pi", writes: true },
+      { name: "Verifier", whenToUse: "Runs the whole suite and reports what fails.", agent: "pi", writes: false },
+    ],
+  },
+  null,
+  2,
+)}\n`;
+
+/** The same team with two members sharing a name, which the save gate refuses. */
+const BROKEN_TEAM = VALID_TEAM.replace('"Verifier"', '"engineer"');
+
+const CHECK_ENVIRONMENTS = ["ORCA_PLUGIN_CHECK", "ORCA_PLUGIN_CHECK_PANELS", "APS_TESTING"] as const;
+
+test("activation does not search for a team before a request chooses one", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    const path = teamFile(tree, VALID_TEAM);
+    const reads: string[] = [];
+    const readFs = {
+      exists: (file: string) => (reads.push(file), realReadFs.exists(file)),
+      read: (file: string) => (reads.push(file), realReadFs.read(file)),
+      list: (dir: string) => (reads.push(dir), realReadFs.list(dir)),
+      cause: (file: string) => (reads.push(file), realReadFs.cause?.(file)),
+    };
+    const handle = activateWorker(mockOrca().api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" }, readFs }));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(reads.length, 0);
+    assert.equal(handle.status().team.state, "unchecked");
+    const result = await handle.refresh(path);
+    assert.equal(result.team.state, "team");
+    assert.ok(reads.includes(path));
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the start listing only looks in the default teams folder", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    const dir = join(tree.dir, ".orca", "teams");
+    const path = tree.write(".orca/teams/chosen.team.json", VALID_TEAM);
+    tree.write("elsewhere/unselected.team.json", VALID_TEAM);
+    const old = tree.write(".agents/teams/old.team.json", VALID_TEAM);
+    mkdirSync(join(dir, "folder.team.json"));
+    const accessed: string[] = [];
+    const readFs = {
+      exists: (file: string) => (accessed.push(file), realReadFs.exists(file)),
+      read: (file: string) => (accessed.push(file), realReadFs.read(file)),
+      list: (folder: string) => (accessed.push(folder), realReadFs.list(folder)),
+      cause: (file: string) => (accessed.push(file), realReadFs.cause?.(file)),
+    };
+    const orca = mockOrca();
+    activateWorker(orca.api, depsFor(tree, {
+      env: { ORCA_PLUGIN_CHECK: "1", AGENT_TEAMS_TEAM: join(tree.dir, "elsewhere", "unselected.team.json") },
+      cwd: join(tree.dir, "elsewhere"),
+      readFs,
+    }));
+    const list = orca.requests.get(TEAM_LIST_REQUEST);
+    assert.ok(list);
+    const answer = await list({ scope: "default-teams" }) as TeamList;
+    assert.deepEqual(answer, { dir, files: [path] });
+    assert.equal(accessed[0], dir);
+    assert.deepEqual(accessed.slice(1).sort(), [path, join(dir, "folder.team.json")].sort());
+    const status = orca.requests.get(TEAM_STATUS_REQUEST);
+    assert.ok(status);
+    const oldAnswer = await status({ target: { path: old } }) as TeamAnswer;
+    assert.equal(oldAnswer.state, "team", "an old team remains readable when explicitly named");
+  } finally {
+    tree.remove();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The guard.
+// ---------------------------------------------------------------------------
+
+test("underPluginCheck reads the three variables Orca and the harness set, and nothing else", () => {
+  for (const name of CHECK_ENVIRONMENTS) {
+    assert.equal(underPluginCheck({ [name]: "1" }), true, `${name} is a check`);
+  }
+  assert.equal(underPluginCheck({}), false, "an ordinary session is not a check");
+  assert.equal(underPluginCheck({ ORCA_PLUGIN_CHECK: "0" }), false, "a variable set to zero does not claim a check");
+  assert.equal(underPluginCheck({ ORCA_PLUGIN_CHECK: "" }), false, "and an empty one does not either");
+  assert.equal(underPluginCheck({ HOME: "/srv/someone" }), false, "an unrelated variable is not a check");
+});
+
+for (const name of CHECK_ENVIRONMENTS) {
+  test(`${name}: activation writes nothing, starts no server, and does not even resolve the copy's path`, async () => {
+    const tree = tempTree("agent-teams-worker-");
+    const fs = recordingWriteFs();
+    let probed = 0;
+    try {
+      teamFile(tree, VALID_TEAM);
+      const deps = depsFor(tree, {
+        env: { [name]: "1", HOME: tree.dir },
+        writeFs: fs,
+        probe: async () => {
+          probed += 1;
+          return { ok: true, protocolVersion: "2024-11-05", serverName: "agent-teams" };
+        },
+      });
+      const orca = mockOrca();
+      const handle = activateWorker(orca.api, deps);
+      const status = await handle.refresh();
+
+      assert.equal(status.checked, true, "the status line is still updated, because that is a host call, not a write");
+      assert.deepEqual(fs.writes(), [], "the worker wrote nothing outside plugin storage");
+      assert.equal(fs.records.length, 0, "not one filesystem call that could change anything was made");
+      assert.equal(probed, 0, "no server was started");
+      assert.equal(await handle.check().then((check) => check.install.status), "skipped: plugin check");
+      assert.equal(await handle.check().then((check) => check.stablePath), undefined, "the copy's path was not resolved either");
+    } finally {
+      tree.remove();
+    }
+  });
+}
+
+test("with the guard off, the same activation installs the copy and asks it whether it is alive", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  const fs = recordingWriteFs();
+  let probed = 0;
+  try {
+    teamFile(tree, VALID_TEAM);
+    const deps = depsFor(tree, {
+      env: { HOME: tree.dir },
+      writeFs: fs,
+      probe: async () => {
+        probed += 1;
+        return { ok: true, protocolVersion: "2024-11-05", serverName: "agent-teams" };
+      },
+    });
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, deps);
+    const result = await handle.check();
+
+    // The explicit check installs the copy and probes it.
+    assert.ok(["installed", "unchanged"].includes(result.install.status), `install said ${result.install.status}`);
+    assert.ok(fs.writes().length > 0, "the copy was written");
+    assert.ok(probed >= 1, "and the copy was probed");
+    assert.ok(result.stablePath !== undefined && readFileSync(result.stablePath, "utf8").includes("the server bytes"));
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a stable copy the disk will not confirm is unverified, and the check never starts it", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  const inner = recordingWriteFs();
+  const stable = join(tree.dir, ".orca", "scripts", "agent-teams", MCP_SERVER_FILE);
+  // The install itself is the real writer; only the look after the rename is refused, which is
+  // the shape of a read-back failure: a rename that happened and a path that will not say what
+  // it holds. It is not the same fact as a refusal, which wrote nothing.
+  const fs: RecordingWriteFs = {
+    ...inner,
+    readNoFollow: (path) => (path === stable ? undefined : inner.readNoFollow(path)),
+  };
+  let probed = 0;
+  try {
+    teamFile(tree, VALID_TEAM);
+    const deps = depsFor(tree, {
+      env: { HOME: tree.dir },
+      writeFs: fs,
+      probe: async () => {
+        probed += 1;
+        return { ok: true, protocolVersion: "2024-11-05", serverName: "agent-teams" };
+      },
+    });
+    const check = await runCheck(deps);
+    assert.equal(check.install.status, "unverified", JSON.stringify(check.install));
+    assert.match(check.install.reason ?? "", /this run wrote the bytes, and the bytes at the path could not be read back/, "the answer says plainly that this run renamed bytes it could not confirm, which is the distance between it and a refusal");
+    assert.ok(
+      check.status.problems.some((line) => line.includes(stable) && line.includes("could not be read back")),
+      `the check counts the copy it could not confirm as a problem: ${JSON.stringify(check.status.problems)}`,
+    );
+    assert.equal(probed, 0, "the check does not start a server whose bytes it cannot attest to");
+    assert.ok(existsSync(stable), "the copy is left where the owner can look at it");
+    assert.deepEqual(
+      fs.records.filter((record) => record.op === "remove"),
+      [],
+      "and the check removed no name to make the answer look clean",
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a stable copy nobody could confirm is not a success the next check round either", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  const inner = recordingWriteFs();
+  const stable = join(tree.dir, ".orca", "scripts", "agent-teams", MCP_SERVER_FILE);
+  // Persistent: the path goes on refusing the no-follow read, so the second check decides from an
+  // ordinary read that the copy already holds the bytes it would have written. That is the moment
+  // an unconfirmed copy could quietly become an `unchanged` no-op and be started.
+  const fs: RecordingWriteFs = {
+    ...inner,
+    readNoFollow: (path) => (path === stable ? undefined : inner.readNoFollow(path)),
+  };
+  let probed = 0;
+  try {
+    teamFile(tree, VALID_TEAM);
+    const deps = depsFor(tree, {
+      env: { HOME: tree.dir },
+      writeFs: fs,
+      probe: async () => {
+        probed += 1;
+        return { ok: true, protocolVersion: "2024-11-05", serverName: "agent-teams" };
+      },
+    });
+    const first = await runCheck(deps);
+    assert.equal(first.install.status, "unverified", JSON.stringify(first.install));
+    assert.match(first.install.reason ?? "", /this run wrote the bytes/, "the first round renamed the copy into place");
+    const renames = fs.records.filter((record) => record.op === "rename").length;
+
+    const second = await runCheck(deps);
+    assert.equal(second.install.status, "unverified", `a copy nobody ever confirmed is not usable because a second round agreed with itself: ${JSON.stringify(second.install)}`);
+    assert.match(second.install.reason ?? "", /this run wrote nothing, and the bytes at the path could not be read back/, "this round wrote nothing, which is a different fact from the copy being attested to");
+    assert.equal(
+      fs.records.filter((record) => record.op === "rename").length,
+      renames,
+      "and the second round renamed nothing, so no fresh write is covering for the unconfirmed one",
+    );
+    assert.equal(probed, 0, "two rounds of the check started no server");
+    assert.ok(
+      second.status.problems.some((line) => line.includes(stable) && line.includes("could not be read back")),
+      `the problem is still on the list the second time round: ${JSON.stringify(second.status.problems)}`,
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+test("an injected filesystem with no working no-follow read leaves the stable server unstarted and says so", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  const inner = recordingWriteFs();
+  const stable = join(tree.dir, ".orca", "scripts", "agent-teams", MCP_SERVER_FILE);
+  // The capability is simulated, not surveyed: `readNoFollow` is answered with nothing for every
+  // path, which is what a filesystem with no equivalent of `open(O_NOFOLLOW)` would answer. The
+  // ordinary read answers perfectly, which is exactly what makes the copy look ready to run.
+  const fs: RecordingWriteFs = { ...inner, readNoFollow: () => undefined };
+  let probed = 0;
+  try {
+    teamFile(tree, VALID_TEAM);
+    const deps = depsFor(tree, {
+      env: { HOME: tree.dir },
+      writeFs: fs,
+      probe: async () => {
+        probed += 1;
+        return { ok: true, protocolVersion: "2024-11-05", serverName: "agent-teams" };
+      },
+    });
+    const check = await runCheck(deps);
+    assert.equal(check.install.status, "unverified", JSON.stringify(check.install));
+    assert.equal(probed, 0, "bytes this filesystem cannot confirm are never spawned");
+    assert.equal(check.status.checked, true, "the check itself still finishes, so the surfaces stay responsive");
+    assert.equal(check.status.bar.tone, "warning", "the bar warns rather than going green on a copy nobody confirmed");
+    const copy = check.status.problems.filter((line) => line.startsWith(`${stable}:`));
+    assert.equal(copy.length, 1, `the copy is named once, in the check's own words: ${JSON.stringify(check.status.problems)}`);
+    assert.match(copy[0] ?? "", /could not be read back/, "the line carries the installer's reason");
+    assert.match(
+      copy[0] ?? "",
+      /this check did not start or verify the stable MCP server/,
+      `and says what this check did, not what is or is not running on the path: ${copy[0] ?? ""}`,
+    );
+    assert.doesNotMatch(
+      copy[0] ?? "",
+      /\bis not running\b|\bris running\b/,
+      `the line claims nothing about a process this check does not control: ${copy[0] ?? ""}`,
+    );
+    assert.equal(copy[0]?.split(stable).length - 1, 1, `the line names the path once, and the check's prefix is the only place it appears: ${copy[0]}`);
+    assert.doesNotMatch(copy[0] ?? "", /installed|success/i, "and no part of it calls the unconfirmed copy a success");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a stable copy that is somebody else's file is refused for its ownership, not for a read that failed", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  const stable = join(tree.dir, ".orca", "scripts", "agent-teams", MCP_SERVER_FILE);
+  const fs = recordingWriteFs();
+  fs.mkdir(join(tree.dir, ".orca", "scripts", "agent-teams"));
+  // A file the plugin read and recognised: it carries no agent-teams ownership header, so the
+  // installer refused to replace it. Nothing about this path failed to be read.
+  fs.createExclusive(stable, new TextEncoder().encode("another vendor's server\n"), 0o600);
+  const before = readFileSync(stable, "utf8");
+  let probed = 0;
+  try {
+    teamFile(tree, VALID_TEAM);
+    const deps = depsFor(tree, {
+      env: { HOME: tree.dir },
+      writeFs: fs,
+      probe: async () => {
+        probed += 1;
+        return { ok: true, protocolVersion: "2024-11-05", serverName: "agent-teams" };
+      },
+    });
+    const check = await runCheck(deps);
+    assert.equal(check.install.status, "refused", JSON.stringify(check.install));
+    assert.equal(probed, 0, "a file this plugin does not own is not a server to start");
+    const copy = check.status.problems.filter((line) => line.startsWith(`${stable}:`));
+    assert.equal(copy.length, 1, `the copy is named once, in the check's own words: ${JSON.stringify(check.status.problems)}`);
+    assert.match(copy[0] ?? "", /carries no agent-teams ownership header/, "the owner is given the ownership conflict the installer found");
+    assert.match(
+      copy[0] ?? "",
+      /this check did not start the stable MCP server/,
+      `and says what this check did, not what is or is not running on the path: ${copy[0] ?? ""}`,
+    );
+    assert.equal(copy[0]?.split(stable).length - 1, 1, `the line names the path once, and the check's prefix is the only place it appears: ${copy[0]}`);
+    assert.doesNotMatch(
+      copy[0] ?? "",
+      /read back|cannot confirm|unconfirmed|unverified/i,
+      `the file was read, so nothing on the line may blame a read-back: ${copy[0] ?? ""}`,
+    );
+    assert.equal(readFileSync(stable, "utf8"), before, "and somebody else's file is left exactly as it was");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a stable copy the plugin cannot read is blocked, and the check says it started nothing", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  const stable = join(tree.dir, ".orca", "scripts", "agent-teams", MCP_SERVER_FILE);
+  // A real file with real permissions, in a folder this plugin may write: the install can replace
+  // it and cannot read it, which is the pair of facts the ownership question needs answered first.
+  tree.write(join(".orca", "scripts", "agent-teams", MCP_SERVER_FILE), "another vendor's server, sealed against this plugin\n", 0o000);
+  const inner = recordingWriteFs();
+  let probed = 0;
+  try {
+    teamFile(tree, VALID_TEAM);
+    const deps = depsFor(tree, {
+      env: { HOME: tree.dir },
+      writeFs: inner,
+      probe: async () => {
+        probed += 1;
+        return { ok: true, protocolVersion: "2024-11-05", serverName: "agent-teams" };
+      },
+    });
+    const check = await runCheck(deps);
+    assert.equal(check.install.status, "blocked", JSON.stringify(check.install));
+    assert.equal(probed, 0, "a path whose owner was never established is not a server to spawn");
+    const copy = check.status.problems.filter((line) => line.startsWith(`${stable}:`));
+    assert.equal(copy.length, 1, `the copy is named once, in the check's own words: ${JSON.stringify(check.status.problems)}`);
+    assert.match(copy[0] ?? "", /could not be read to learn whose file it is/, "the owner is told the ownership question could not be settled");
+    assert.match(copy[0] ?? "", /this check did not start the stable MCP server/, "and told what this check did");
+    assert.doesNotMatch(
+      copy[0] ?? "",
+      /\bis not running\b|\bris running\b/,
+      `the line claims nothing about a process this check does not control: ${copy[0] ?? ""}`,
+    );
+    assert.equal(copy[0]?.split(stable).length - 1, 1, `the line names the path once, and the check's prefix is the only place it appears: ${copy[0]}`);
+    assert.doesNotMatch(copy[0] ?? "", /read back|unverified/i, "and it does not borrow the unverified outcome's words");
+    chmodSync(stable, 0o600);
+    assert.equal(readFileSync(stable, "utf8"), "another vendor's server, sealed against this plugin\n", "the unreadable file is left exactly as it was");
+    assert.deepEqual(inner.writes(), [], `the blocked install made no entry anywhere: ${JSON.stringify(inner.records)}`);
+  } finally {
+    chmodSync(stable, 0o600);
+    tree.remove();
+  }
+});
+
+test("a team CLI the disk will not confirm is a problem the check carries, beside a copy that is fine", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  const inner = recordingWriteFs();
+  const cli = join(tree.dir, ".orca", "scripts", "agent-teams", TEAM_CLI_FILE);
+  const fs: RecordingWriteFs = {
+    ...inner,
+    readNoFollow: (path) => (path === cli ? undefined : inner.readNoFollow(path)),
+  };
+  let probed = 0;
+  try {
+    teamFile(tree, VALID_TEAM);
+    const deps = depsFor(tree, {
+      env: { HOME: tree.dir },
+      writeFs: fs,
+      probe: async () => {
+        probed += 1;
+        return { ok: true, protocolVersion: "2024-11-05", serverName: "agent-teams" };
+      },
+    });
+    const check = await runCheck(deps);
+    assert.equal(check.install.status, "installed", `the stable copy reads back, so the check goes on with it: ${JSON.stringify(check.install)}`);
+    assert.ok(
+      check.status.problems.some((line) => line.includes(cli) && line.includes("could not be read back")),
+      `the command the skill names is reported by its own path: ${JSON.stringify(check.status.problems)}`,
+    );
+    assert.ok(probed >= 1, "a copy that reads back is still asked whether it is alive");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the status line goes checking, then the unverified reading, then the count", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    teamFile(tree, VALID_TEAM);
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+
+    // The first update reports that nothing has been checked.
+    const first = orca.calls.find((call) => call.method === "statusBar.update");
+    assert.deepEqual(first?.params, {
+      id: STATUS_BAR_ID,
+      text: "Profiles: not checked",
+      tone: "neutral",
+      tooltip: "Agent Teams: no check has run yet. Team file: not looked at yet",
+    });
+
+    const ok = await handle.refresh();
+    // The loader validates without host facts, so every agent slot in the fixture is a question
+    // this host never answered. A team nobody could ask about is not a team that passed.
+    assert.equal(ok.bar.text, "Profiles: 2 unverified");
+    assert.equal(ok.bar.tone, "warning", "unverified is not a pass: nothing was counted, and nothing was checked either");
+    assert.equal(ok.problems.length, 0);
+
+    teamFile(tree, BROKEN_TEAM);
+    const broken = await handle.refresh();
+    assert.equal(broken.problems.length > 0, true, "the broken team must produce problems");
+    assert.equal(broken.bar.text, `Profiles: ${String(broken.problems.length)}`, "the count on the line *is* the count of problems");
+    assert.equal(broken.bar.tone, "warning");
+    assert.match(broken.bar.tooltip, /Open the Agent Teams panel in the right sidebar/);
+
+    const last = orca.calls.filter((call) => call.method === "statusBar.update").at(-1);
+    assert.equal((last?.params as { text: string }).text, broken.bar.text, "and the host was told the same text the line shows");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a stable copy that does not answer initialize is a problem", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    teamFile(tree, VALID_TEAM);
+    const handle = activateWorker(mockOrca().api, depsFor(tree, {
+      env: { HOME: tree.dir },
+      probe: async () => ({ ok: false, reason: "it did not answer initialize within 250 ms" }),
+    }));
+    const result = await handle.check();
+    assert.deepEqual(result.status.problems, [`${result.stablePath}: it did not answer initialize within 250 ms`]);
+    assert.equal(result.status.bar.text, "Profiles: 1");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a file the plugin could not read counts as one problem whoever pointed at it", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    // The named route: the owner put the path in the environment and nothing is there to read.
+    const namedPath = join(tree.dir, "absent.team.json");
+    const named = activateWorker(mockOrca().api, depsFor(tree, { env: { AGENT_TEAMS_TEAM: namedPath } }));
+    const namedResult = await named.check();
+    assert.equal(namedResult.status.problems.length, 1, "the file they pointed at cannot be read, and that is worth saying");
+    assert.match(namedResult.status.problems[0] ?? "", /absent\.team\.json/);
+    assert.equal(namedResult.status.bar.text, "Profiles: 1");
+    assert.equal(namedResult.status.bar.tone, "warning");
+
+    // The found route: the same unreadable file, reached by the search instead of named. The old
+    // code made this one green, on the reasoning that a plugin with no team yet has nothing broken
+    // about it - true of a directory with no file in it, false of a file the plugin resolved and
+    // failed to read. Provenance is a fact about the route, not about the file.
+    mkdirSync(join(tree.dir, "found.team.json"), { recursive: true });
+    const unnamed = activateWorker(mockOrca().api, depsFor(tree, { env: {} }));
+    const unnamedResult = await unnamed.check();
+    assert.equal(unnamedResult.status.problems.length, 1, "found or named, an unreadable file is one problem either way");
+    assert.match(unnamedResult.status.problems[0] ?? "", /found\.team\.json/);
+    assert.equal(unnamedResult.status.bar.text, "Profiles: 1", "the found route gets no green light for the same failure");
+    assert.equal(unnamedResult.status.bar.tone, "warning");
+    assert.notEqual(
+      unnamedResult.status.bar.tooltip,
+      namedResult.status.bar.tooltip,
+      "the two routes may word the failure differently, which is the only thing provenance is allowed to change",
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a check that threw says it failed instead of going on saying checking", async () => {
+  const orca = mockOrca();
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    const handle = activateWorker(orca.api, depsFor(tree, {
+      env: { ORCA_PLUGIN_CHECK: "1" },
+      hostFacts: () => {
+        throw new Error("the host facts could not be gathered");
+      },
+    }));
+    const status = await handle.refresh();
+    assert.equal(status.checked, false, "a check that died is not a check that finished");
+    assert.equal(status.bar.text, "Profiles: the check failed", "and it is not a check that is still running either");
+    assert.equal(status.bar.tone, "warning");
+    assert.equal(status.team.state, "checkFailed");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the status before any check has run is checking, and it is not a checked status", () => {
+  const checking = checkingStatus();
+  assert.equal(checking.bar.text, "Profiles: not checked");
+  assert.equal(checking.bar.tone, "neutral");
+  assert.equal(checking.checked, false);
+  assert.equal(checking.problems.length, 0);
+  assert.equal(checking.team.state, "unchecked");
+  // The pending line is the one state that may not borrow a verdict from the finished ones.
+  assert.equal(checking.bar.tooltip.includes("no problems"), false, "a check that has not run has established nothing to be clean about");
+  assert.equal(statusFrom({ state: "none", searchedFrom: "/tmp/a-project" }, [], []).checked, true);
+});
+
+test("host facts that could not be read are named on the line, never quietly dropped", () => {
+  const status = statusFrom({ state: "none", searchedFrom: "/tmp/a-project" }, [], ["host name", "user name"]);
+  assert.match(status.bar.tooltip, /host facts unavailable: host name, user name/);
+  assert.deepEqual(status.hostFactsUnavailable, ["host name", "user name"]);
+});
+
+// ---------------------------------------------------------------------------
+// Host facts and the identity classes.
+// ---------------------------------------------------------------------------
+
+test("readHostFacts offers the home directory, the host name and the user name", () => {
+  const facts = readHostFacts({ HOME: "/srv/someone" });
+  // The host name and the user name come from the operating system, so the test compares
+  // against the same sources instead of pinning values that belong to one machine. What it
+  // insists on is that all three arrive, and that none of them is silently missing.
+  assert.equal(facts.home, "/srv/someone");
+  assert.equal(facts.hostName, hostname());
+  assert.equal(facts.userName, userInfo().username);
+  assert.deepEqual(facts.unavailable, []);
+});
+
+
+test("a class that cannot be read is reported as unavailable instead of vanishing", () => {
+  // No HOSTNAME and no COMPUTERNAME. `os.hostname()` may still answer, so the test reads the
+  // answer rather than assuming it: what must never happen is a class that is missing from
+  // both the facts and the `unavailable` list.
+  const facts = readHostFacts({ HOME: "/srv/someone", USER: "tester" });
+  const claimedHost = facts.hostName === undefined && facts.unavailable.includes("host name");
+  const readHost = facts.hostName !== undefined && !facts.unavailable.includes("host name");
+  assert.equal(claimedHost || readHost, true, `the host name is either read or named unavailable, never neither: ${JSON.stringify(facts)}`);
+
+  const homeless = readHostFacts({});
+  if (homeless.home === "") {
+    assert.ok(homeless.unavailable.includes("home directory"), "a home directory that cannot be read is named");
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The item's command, and the panel's requests.
+// ---------------------------------------------------------------------------
+
+test("the item's command opens nothing, because a worker has no way to open a view", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    const path = teamFile(tree, VALID_TEAM);
+    const orca = mockOrca();
+    // A workspace that contains the file, so the sentence cannot be explained as a fallback for a
+    // file the worker could not place: the command never asks which workspaces there are.
+    orca.workspaces = [
+      { id: "far", kind: "folder", path: "/" },
+      { id: "near", kind: "worktree", path: tree.dir },
+    ];
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    await handle.refresh();
+    const said = await handle.openTeam();
+
+    assert.equal(said, OPEN_TEAM_SENTENCE, "pressing the item says where the panel is, and does not open anything");
+    assert.equal(orca.calls.some((call) => call.method === "editor.open"), false, "the worker never asks the host to open the file");
+    assert.equal(orca.calls.some((call) => call.method === "workspace.list"), false, "nor asks which workspaces there are, which was only ever how it found one to open in");
+    assert.equal(path.endsWith("work.team.json"), true);
+  } finally {
+    tree.remove();
+  }
+});
+
+
+test("a host that refuses every call leaves the command answering rather than throwing", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    teamFile(tree, VALID_TEAM);
+    const orca = mockOrca();
+    orca.workspaces = [{ id: "near", kind: "folder", path: tree.dir }];
+    orca.failCalls = true;
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    await handle.refresh();
+    const said = await handle.openTeam();
+    assert.equal(said, OPEN_TEAM_SENTENCE, "the command asks the host for nothing, so a host that refuses everything cannot stop it answering");
+    assert.equal(orca.calls.some((call) => call.method === "editor.open" || call.method === "workspace.list"), false, "and there was no call for it to refuse");
+  } finally {
+    tree.remove();
+  }
+});
+
+/**
+ * The answer of a file the worker read as a team, which is the only answer that carries a roster.
+ * Taking the roster out of the union by assertion is the point: a test that wanted `members` from
+ * a state that has none has to fail here rather than read `undefined` as an empty roster.
+ */
+function rosterOf(answer: TeamAnswer): Extract<TeamAnswer, { state: "team" }> {
+  assert.ok(answer.state === "team", `expected a team the worker read, got the state ${answer.state}`);
+  return answer;
+}
+
+test("the panel can read the status and the team, and the team it reads is the validator's", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    teamFile(tree, VALID_TEAM);
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    await handle.refresh();
+
+    // Awaited, because asking for the status now runs the check rather than returning the last
+    // one: the panel's status line and the team body beneath it are answers from one moment.
+    const status = (await orca.requests.get(STATUS_REQUEST)?.(undefined)) as WorkerStatus;
+    assert.equal(status.bar.text, "Profiles: 2 unverified");
+
+    const answer = (await orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined)) as TeamAnswer;
+    const team = rosterOf(answer);
+    assert.equal(team.team, "Test team");
+    assert.equal(team.lead, "Lead");
+    assert.deepEqual(team.members.map((member) => member.name), ["Engineer", "Verifier"]);
+    assert.deepEqual(team.members[0], {
+      name: "Engineer",
+      enabled: true,
+      whenToUse: "Writes the change, runs the tests and pushes the branch.",
+      notFor: "",
+      writes: true,
+    });
+    // The file never mentions `selection`, so the roster carries no token for it. Filling the
+    // schema's default in here is what let a member the author never classified arrive in the
+    // panel's Selection column as `auto`, the word a choosing decision would have produced.
+    assert.equal(Object.hasOwn(team.members[0] ?? {}, "selection"), false, "an absent selection is not answered with a chosen value");
+    // The roster carries no agent or model column, and the answer carries no second problem list:
+    // the validator's entries are `issues`, each with the layer that produced it, and the counted
+    // problems live on the status, where the bar's number comes from too.
+    assert.equal(Object.hasOwn(team.members[0] ?? {}, "agent"), false, "the roster is not a place to show a validator status as text");
+    assert.equal(Object.hasOwn(answer, "problems"), false, "the panel gets no second count to disagree with the bar's");
+    assert.ok(
+      team.issues.some((entry) => entry.layer === "unverified"),
+      `the entries this host could not check arrive as unverified: ${team.issues.map((entry) => `${entry.path}/${entry.layer}`).join("; ")}`,
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a file the shape rules refused answers as a refusal, with no roster to draw", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    // The old answer carried the empty normalised team beside the failure, and the panel drew that
+    // as a roster of nothing with a "nothing the validator reported" card beside it. A refused
+    // file has no members, no lead and no count: the answer says refused and names the key.
+    teamFile(tree, refusedTeamText());
+    const answer = teamAnswer(depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    assert.equal(answer.state, "refused");
+    if (answer.state !== "refused") return;
+    assert.match(answer.failure, /futureField/, "the line names the key the shape rules could not name");
+    assert.equal(Object.hasOwn(answer, "members"), false, "and carries no roster for a file nobody read");
+    assert.equal(Object.hasOwn(answer, "team"), false, "nor a team name read off a file that never validated");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the current team file is the named one, else the nearest above the working directory", () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    const named = tree.write("named.team.json", VALID_TEAM);
+    // The origin travels with the file, because "which team am I reading?" is answered by how
+    // the plugin got there and not only by where it is.
+    assert.deepEqual(
+      resolveTeamFile({ env: { AGENT_TEAMS_TEAM: `  ${named}  ` }, cwd: tree.dir, selfDir: join(tree.dir, "plugin-self"), readFs: realReadFs }),
+      { path: named, origin: "environment" },
+      "a named file is trimmed and used as given, and says the environment named it",
+    );
+
+    tree.write("project/deep/team.team.json", VALID_TEAM);
+    const found = resolveTeamFile({ env: {}, cwd: join(tree.dir, "project", "deep", "src"), selfDir: join(tree.dir, "plugin-self"), readFs: realReadFs });
+    assert.equal(found?.path, join(tree.dir, "project", "deep", "team.team.json"));
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a folder holding two team files is answered as a choice, and neither file is picked", () => {
+  // The walk up from the working directory stops at the first directory that holds a team file,
+  // so two of them in it is a decision the plugin cannot make: picking the first sorted name
+  // would install a team its owner never chose, which is the worse error of the two. The answer
+  // therefore names the directory and both candidates, and carries nothing read off either file.
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    tree.write("alpha.team.json", VALID_TEAM);
+    tree.write("beta.team.json", VALID_TEAM.replace("Test team", "Second team"));
+    const answer = teamAnswer(depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    assert.equal(answer.state, "ambiguous", `two candidates in one directory, got the state ${answer.state}`);
+    if (answer.state !== "ambiguous") return;
+    assert.equal(answer.dir, tree.dir, "the answer names the directory the choice belongs to");
+    assert.deepEqual(
+      answer.names,
+      ["alpha.team.json", "beta.team.json"],
+      "and both candidates, so the person can name the one they meant",
+    );
+    assert.equal(Object.hasOwn(answer, "path"), false, "no file was picked, so the answer carries no path");
+    assert.equal(Object.hasOwn(answer, "origin"), false, "and no origin to say how a file was chosen");
+    assert.equal(Object.hasOwn(answer, "team"), false, "and no roster drawn from either file");
+  } finally {
+    tree.remove();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Activation through Orca's own harness, and the rules that outlive one test.
+// ---------------------------------------------------------------------------
+
+test("mountWorker activates the worker as Orca starts it, and it writes nothing under the check", async () => {
+  const worker = await mountWorker(await import("../src/worker/main.ts"));
+  try {
+    assert.ok(worker.logs.some((line) => line.includes("plugin check")), "the worker says it is under a check");
+    const texts = worker.host.callsOf("statusBar.update").map((params) => (params as { text: string }).text);
+    assert.ok(texts.includes("Profiles: not checked"), `the item was updated: ${texts.join(", ")}`);
+    assert.deepEqual(worker.refusals, [], `the worker asked the host for nothing it would refuse: ${JSON.stringify(worker.refusals)}`);
+    await worker.deactivate();
+  } finally {
+    await worker.deactivate();
+  }
+});
+
+test("each request the worker answers is registered once, so one handler stands behind each question", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    const orca = mockOrca();
+    activateWorker(orca.api, depsFor(tree, { env: { HOME: tree.dir, ORCA_PLUGIN_CHECK: "1" } }));
+    const missing = (WORKER_REQUESTS as readonly string[]).filter((name) => !orca.registrations.includes(name));
+    assert.deepEqual(missing, [], `every request the panel can ask has a registration; ${missing.join(", ")} has none`);
+    const twice = orca.registrations.filter((name, at) => orca.registrations.indexOf(name) !== at);
+    assert.deepEqual(
+      twice,
+      [],
+      `no request is registered twice; ${twice.join(", ")} was, and only one of its handlers can answer - which one is the host's choice, not the panel's: ${orca.registrations.join(", ")}`,
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the manifest declares the item and the command the worker updates", () => {
+  assert.equal(manifest.contributes?.statusBarItems?.[0]?.id, STATUS_BAR_ID);
+  assert.equal(manifest.contributes?.statusBarItems?.[0]?.text, "Profiles: not checked", "the first text is the manifest's, and the worker agrees with it");
+  assert.ok(manifest.contributes?.commands?.some((command) => command.id === OPEN_TEAM_COMMAND), "the command the item names is declared");
+});
+
+test("the ownership header's name and version are the manifest's", () => {
+  assert.equal(PLUGIN_OWNERSHIP.plugin, manifest.id, "the header's plugin is the manifest's id, because that is what a refusal compares");
+  assert.equal(PLUGIN_OWNERSHIP.pluginName, manifest.name);
+  assert.equal(PLUGIN_OWNERSHIP.version, manifest.version, "a header that drifts from the manifest overwrites on the wrong evidence");
+});
+
+test("exactly one module under src/** holds the fs write APIs", () => {
+  const writers: string[] = [];
+  for (const file of sourceFiles(join(repoRoot, "src"))) {
+    const text = readFileSync(file, "utf8");
+    const importsFs = /from\s+"node:fs"/.test(text) || /from\s+"node:fs\/promises"/.test(text);
+    if (!importsFs) continue;
+    const used = GUARDED_WRITE_APIS.filter((api) => new RegExp(`\\b${api}\\b`).test(text));
+    if (used.length > 0) writers.push(file.slice(repoRoot.length));
+  }
+  assert.deepEqual(writers, ["src/worker/fs-writer.ts"], `the fs spy in the check test proves nothing while a second module can write: ${writers.join(" | ")}`);
+});
+
+function sourceFiles(dir: string, into: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) sourceFiles(path, into);
+    else if (entry.isFile() && /\.(ts|tsx)$/.test(entry.name)) into.push(path);
+  }
+  return into;
+}
+
+
+// The schema is strict on purpose, so a file carrying a key this version cannot name is
+// refused rather than tidied. Two halves matter: the refusal has to name the key, because that
+// line is all the panel has to show, and the file has to come back byte for byte, because that
+// is what makes a refusal cost nobody any data.
+test("a team file carrying an unknown key is refused by name and left as it was written", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    const withUnknown = JSON.parse(VALID_TEAM) as { members: Record<string, unknown>[] };
+    withUnknown.members[0]!["futureField"] = "a key this version has never heard of";
+    const text = `${JSON.stringify(withUnknown, null, 2)}\n`;
+    const path = teamFile(tree, text);
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { writeFs: recordingWriteFs() }));
+    await handle.refresh();
+    const answer = (await orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined)) as TeamAnswer;
+    assert.equal(answer.state, "refused", "the answer the panel gets is a refusal, not a team with a warning beside it");
+    if (answer.state !== "refused") return;
+    assert.match(answer.failure, /futureField/, "the answer that reaches the panel names the key it could not understand");
+    assert.match(answer.failure, /unrecognized key/, "and says what is wrong with it, not merely that the file failed");
+    assert.equal(Object.hasOwn(answer, "members"), false, "no roster is guessed from a file the shape rule refused");
+
+    assert.equal(readFileSync(path, "utf8"), text, "and the file on disk is byte for byte the file that went in");
+    assert.deepEqual(orca.posts, [], "a refusal tells no panel to re-read a file that did not change");
+  } finally {
+    tree.remove();
+  }
+});
+
+// The status line, the panel and the MCP server all describe one file, so what a request
+// answers has to be what the disk holds when it is asked. A team kept for the life of the
+// activation would survive every test that mounts a worker once and never touches the file
+// again, which is what the suite did until this test.
+test("one activation answers twice from the disk, so a panel open across a save shows the file", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    teamFile(tree, VALID_TEAM);
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    await handle.refresh();
+    const ask = async (): Promise<TeamAnswer> => (await orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined)) as TeamAnswer;
+
+    const before = await ask();
+    assert.equal(rosterOf(before).members[1]?.whenToUse, "Runs the whole suite and reports what fails.", "the first answer is the file");
+    // Somebody else edits the file while the panel is open: another window, a git checkout,
+    // or the MCP server. The panel's next answer has to come from that text.
+    teamFile(tree, VALID_TEAM.replace("Runs the whole suite and reports what fails.", "Runs the whole suite on the ci box."));
+    const after = await ask();
+    assert.equal(rosterOf(after).members[1]?.whenToUse, "Runs the whole suite on the ci box.", "the same activation, with no restart, answers from the file as it now stands");
+    assert.notEqual(rosterOf(after).members[1]?.whenToUse, rosterOf(before).members[1]?.whenToUse, "nothing about the team is held for the life of the activation");
+  } finally {
+    tree.remove();
+  }
+});
+
+// The plugin lists the host methods a worker may reach. Naming the methods the worker must
+// not use, one at a time, only proves those; the allowlist is what makes an invented call, in
+// any handler, a failing test.
+// The list has three methods, and the worker now reaches one of them: `editor.open` takes a
+// workspace and a path but no view, so the item's command never asked for it, and `workspace.list`
+// was only ever the way to find the workspace to hand it. Both are gone from the set rather than
+// left in it as something the worker is allowed but does not do, because this list's job is to say
+// what the worker reaches, and a method nobody reaches is a route a later author can drift into.
+const HOST_METHODS = ["statusBar.update"];
+
+test("every host method the worker reaches is one the plugin allows", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    teamFile(tree, VALID_TEAM);
+    const orca = mockOrca();
+    orca.workspaces = [{ id: "near", kind: "folder", path: tree.dir }];
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    await handle.refresh();
+    await handle.openTeam();
+    await handle.check();
+    for (const name of [STATUS_REQUEST, TEAM_LIST_REQUEST, TEAM_STATUS_REQUEST, RECHECK_REQUEST]) {
+      await orca.requests.get(name)?.(undefined);
+    }
+
+    const reached = [...new Set(orca.calls.map((call) => call.method))].sort();
+    assert.deepEqual(reached, HOST_METHODS, "the worker reached each allowed method and nothing else");
+    for (const method of reached) {
+      assert.ok(HOST_METHODS.includes(method), `the worker called ${method}, which the allowed list does not include`);
+    }
+  } finally {
+    tree.remove();
+  }
+});
+
+// Three different things can be true of the team file, and the person reading the status line
+// cannot tell them apart from a count: a file that read as a team, a file that is there and this
+// version refused, and no file at all. A refused file used to be announced as "no team file" in
+// the same tooltip whose problem line named that very file.
+test("the status line says which of the three team-file states the plugin is in", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { writeFs: recordingWriteFs() }));
+
+    const absent = await handle.refresh();
+    assert.ok(
+      absent.bar.tooltip.endsWith("Team file: no team file was found"),
+      `with nothing resolved the line says so, and it said: ${absent.bar.tooltip}`,
+    );
+
+    const okPath = teamFile(tree, VALID_TEAM);
+    const read = await handle.refresh();
+    assert.ok(
+      read.bar.tooltip.endsWith(`Team file: ${okPath}`),
+      `a file that read as a team is named and nothing more, and it said: ${read.bar.tooltip}`,
+    );
+
+    const withUnknown = JSON.parse(VALID_TEAM) as { members: Record<string, unknown>[] };
+    withUnknown.members[0]!["futureField"] = "a key this version has never heard of";
+    const refusedPath = teamFile(tree, `${JSON.stringify(withUnknown, null, 2)}\n`);
+    const refused = await handle.refresh();
+    assert.ok(
+      refused.bar.tooltip.endsWith(`Team file: ${refusedPath}, which this version could not read as a team`),
+      `a file that exists and was refused says both halves, and it said: ${refused.bar.tooltip}`,
+    );
+    assert.ok(
+      !refused.bar.tooltip.includes("no team file was found"),
+      "and a file sitting on the disk is never again called a missing one",
+    );
+    assert.notEqual(absent.bar.tooltip, refused.bar.tooltip, "the two states do not share a sentence");
+  } finally {
+    tree.remove();
+  }
+});
+
+// The two surfaces the person actually looks at used to answer on different clocks: the team
+// body re-read the disk on every ask, and the status line repeated whatever the last full check
+// had found. A team file appearing while the worker was up therefore produced a screen holding
+// both answers at once, and a bar contradicting both, over a file that had not moved. This is
+// that probe, kept as a test: the bar's line is not the last check's answer, it is the check the
+// screen just asked for.
+test("the line the bar carries and the screen the panel draws come from one check", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    const before = await handle.refresh();
+    assert.equal(before.bar.text, "Profiles: no team file", "with nothing on disk the line says the search found none");
+
+    // The file appears after the check that produced that line, which is the whole point: the
+    // worker is not restarted, and nothing is pushed to it.
+    const file = teamFile(tree, VALID_TEAM);
+    const status = (await orca.requests.get(STATUS_REQUEST)?.(undefined)) as WorkerStatus;
+    assert.equal(status.team.state, "team", "asking for the status runs the check again, so it answers the file as it now stands");
+    assert.equal(status.bar.text, "Profiles: 2 unverified", "and the line it carries is the same answer, not the one from before the file existed");
+
+    const pushed = orca.calls.filter((call) => call.method === "statusBar.update");
+    const last = pushed.at(-1)?.params as { text: string };
+    assert.equal(last.text, "Profiles: 2 unverified", "and the item in the host's bar is brought round to what the screen was just given");
+    const body = (await orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined)) as TeamAnswer;
+    assert.equal("path" in body ? body.path : undefined, file, "and the body beneath them names that same file");
+  } finally {
+    tree.remove();
+  }
+});
+
+// A panel aiming at a file of its own is asking its own question. The answer is that panel's, and
+// moving the line every other window and the person's own bar are reading would let one screen
+// silently retarget another. The deliberate way to bring the bar round is to ask without an aim.
+test("a panel aiming at a file of its own leaves the line the bar is carrying alone", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    // The two answers have to look different on the line, or "the bar did not move" would prove
+    // nothing: two clean teams leave the same text whichever one the line is answering for.
+    teamFile(tree, refusedTeamText());
+    const aimed = tree.write("elsewhere/other.team.json", VALID_TEAM.replace('"Test team"', '"Aimed team"'));
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    const unaided = await handle.refresh();
+    assert.equal(unaided.bar.text, "Profiles: 1", "the file the search reaches is the refused one, and that is what the line carries");
+
+    const status = await handle.refresh(aimed);
+    assert.equal("path" in status.team ? status.team.path : undefined, aimed, "the aimed check answers the file that was named");
+    assert.equal("team" in status.team ? status.team.team : undefined, "Aimed team", "from that file and not from the searched one");
+    assert.equal(status.bar.text, "Profiles: 2 unverified", "and taken on its own this answer is amber for the slots nobody could look at");
+    const pushed = orca.calls.filter((call) => call.method === "statusBar.update").at(-1)?.params as { text: string };
+    assert.equal(
+      pushed.text,
+      "Profiles: 1",
+      "and the item in the bar still carries the unaided answer, because an answer addressed to one panel is that panel's",
+    );
+
+    // Replacing the refused file and asking with no aim is the deliberate act that brings the
+    // line round, which is the only thing that moves it.
+    teamFile(tree, VALID_TEAM);
+    const again = await handle.refresh();
+    assert.equal("path" in again.team ? again.team.path : undefined, join(tree.dir, "work.team.json"), "asking again with no aim is back to the search");
+    const moved = orca.calls.filter((call) => call.method === "statusBar.update").at(-1)?.params as { text: string };
+    assert.equal(moved.text, "Profiles: 2 unverified", "and that is the act that repaints the line");
+  } finally {
+    tree.remove();
+  }
+});
+
+// The line answers one question: which team does the plugin's own search find. A path somebody
+// typed into a panel is answered on that panel and never repaints the item, so the line has no
+// panel-named file to talk about, and saying it had one would be a claim about a file nobody was
+// asking the bar about. The one origin the line does name is the value the environment carried
+// into this process: nobody reading it could guess at it or have set it, and a file that arrived
+// that way otherwise reads exactly like the fruit of a walk.
+test("the line names what the search reached, and never claims a file a panel was asked about", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    const searched = teamFile(tree, VALID_TEAM);
+    const aimed = tree.write("elsewhere/other.team.json", VALID_TEAM);
+    const deps = depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } });
+    const found = statusFrom(teamAnswer(deps), [], []);
+    assert.ok(
+      found.bar.tooltip.endsWith(`Team file: ${searched}`),
+      `a file the walk reached is named and nothing more, and it said: ${found.bar.tooltip}`,
+    );
+
+    // The aimed answer is the one an item never receives, so the tooltip it carries must not
+    // speak of a hand-typed path: were it ever shown, it would be the line vouching for a file
+    // it did not look for.
+    const named = statusFrom(teamAnswer(deps, aimed), [], []);
+    assert.ok(
+      named.bar.tooltip.endsWith(`Team file: ${aimed}`),
+      `an aimed answer names its file and lays no claim to how it was chosen; it said: ${named.bar.tooltip}`,
+    );
+    assert.ok(
+      !named.bar.tooltip.includes("panel"),
+      `and it never says the panel named it, because the line cannot be answering a panel; it said: ${named.bar.tooltip}`,
+    );
+
+    const fromEnv = statusFrom(teamAnswer(depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1", AGENT_TEAMS_TEAM: aimed } })), [], []);
+    assert.ok(
+      fromEnv.bar.tooltip.includes("the environment named it:"),
+      `a value the environment carried is said as such, and it said: ${fromEnv.bar.tooltip}`,
+    );
+    assert.ok(
+      !fromEnv.bar.tooltip.includes("AGENT_TEAMS_TEAM"),
+      `and it is named without naming the variable a person here could not set; it said: ${fromEnv.bar.tooltip}`,
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+// Only a search may say there is no team file. A path a person typed is a path, and a path that
+// is not there is a file that could not be read: it names itself, and the sentence the bar saves
+// for an empty search never appears over it. This is enforced by the resolver's shape rather
+// than by care taken, and the test is here so the shape is missed if it is ever relaxed.
+test("a path a person named is never answered as no team file", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    tree.write("keep", "");
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    const searched = await handle.refresh();
+    assert.equal(searched.team.state, "none", "unaided, the search finds nothing and is allowed to say so");
+
+    const aimed = await handle.refresh(join(tree.dir, "nowhere.team.json"));
+    assert.equal(aimed.team.state, "unreadable", "named, the same nothing becomes a file that could not be read");
+    assert.equal("path" in aimed.team ? aimed.team.path : undefined, join(tree.dir, "nowhere.team.json"), "and it names the path that was typed");
+    assert.ok(!aimed.bar.tooltip.includes("no team file was found"), `the search's sentence does not travel with a name; it said: ${aimed.bar.tooltip}`);
+    assert.ok(aimed.problems.length === 1, "and it is one problem, whoever pointed at the file");
+  } finally {
+    tree.remove();
+  }
+});
+
+
+// A save that names no file is the search's own: the file the walk reaches is the one whose bytes
+// move, and the file nobody aimed at is left alone, so the aim is what selects the file rather than
+// an argument the write ignores. Both are driven through the request the panel sends, because the
+// handler is allowed to rebuild the input and a test that skips it certifies a function nobody on
+// the screen calls.
+test("a save with no aim writes the file the search reaches", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    const searched = tree.write("searched.team.json", validTeamText());
+    const aimed = tree.write("elsewhere/other.team.json", validTeamText());
+    const orca = mockOrca();
+    activateWorker(orca.api, depsFor(tree, { writeFs: nodeWriteFs }));
+
+    const doc = validTeam({ team: { name: "Edited by the search" } });
+    const result = (await orca.requests.get(SAVE_DOCUMENT_REQUEST)?.({ baseHash: fileHash(readFileSync(searched, "utf8")), doc })) as SetMemberResult;
+
+    assert.equal(result.status, "saved", `unaided, the save should write what the search found: ${result.reason ?? "no reason given"}`);
+    assert.ok(readFileSync(searched, "utf8").includes("Edited by the search"), "and that file's bytes moved");
+    assert.ok(
+      !readFileSync(aimed, "utf8").includes("Edited by the search"),
+      "while the file nobody aimed at is untouched, so the aim is what selects the file",
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+// A save the rules refuse is answered beside the file the screen is showing. Under an aim that
+// answer has to be about that file: a refusal about one file beside a roster of another is the
+// two-answers failure, arriving by the door that never writes.
+test("a refusal to change anything still answers for the file that was aimed at", async () => {
+  const tree = tempTree("agent-teams-worker-");
+  try {
+    tree.write("searched.team.json", validTeamText());
+    const aimed = tree.write("elsewhere/other.team.json", validTeamText({ team: { name: "Aimed team" } }));
+    const orca = mockOrca();
+    activateWorker(orca.api, depsFor(tree, { writeFs: nodeWriteFs }));
+
+    const aimedBefore = readFileSync(aimed, "utf8");
+    // A document the save gate refuses, so the refusal is raised after the aim resolved and the
+    // team answer drawn beside it has to be about this file and not the one the search reached.
+    const doc = validTeam();
+    delete (doc["members"] as Record<string, unknown>[])[0]!["whenToUse"];
+    const result = (await orca.requests.get(SAVE_DOCUMENT_REQUEST)?.({
+      baseHash: fileHash(aimedBefore),
+      doc,
+      target: { path: aimed },
+    })) as SetMemberResult;
+
+    assert.equal(result.status, "refused", "a document the save gate refuses writes nothing");
+    assert.equal(readFileSync(aimed, "utf8"), aimedBefore, "and the file the refusal declined holds the bytes it held before the press");
+    assert.equal(
+      "path" in result.team ? result.team.path : undefined,
+      aimed,
+      "and the answer drawn beside the refusal is the aimed file's, not the one the search reached",
+    );
+    assert.equal("origin" in result.team ? result.team.origin : undefined, "panel", "answered as a file the person named");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a path this worker cannot look at is never reported as an empty path", () => {
+  // `absent` is a claim about the disk, not a catch-all for a failed look: it is what a create
+  // answers "nothing stands at the path" from. So the mapping has one home, and the two answers
+  // are checked there rather than in each caller that once read an `lstat` failure its own way.
+  assert.equal(entryKindOfLstatError({ code: "ENOENT" }), "absent", "no such name is the filesystem's own absence");
+  assert.equal(entryKindOfLstatError({ code: "ENOTDIR" }), "absent", "a parent that is not a directory leaves no name below it");
+  assert.equal(entryKindOfLstatError({ code: "EACCES" }), "unreadable", "a refusal to look was called an empty path");
+  assert.equal(entryKindOfLstatError({ code: "EIO" }), "unreadable", "a failed read of the disk was called an empty path");
+  assert.equal(entryKindOfLstatError("the filesystem said something else"), "unreadable", "an error with no code was called an empty path");
+
+  // And on a real disk: a directory nobody may enter holds a file that is very much there.
+  const tree = tempTree("agent-teams-writer-");
+  try {
+    const locked = join(tree.dir, "locked");
+    mkdirSync(locked);
+    const hidden = tree.write("locked/team.team.json", validTeamText());
+    chmodSync(locked, 0o000);
+    try {
+      lstatSync(hidden);
+      // Running where the refusal cannot be arranged (as root, say); the mapping above still holds.
+    } catch {
+      assert.equal(nodeWriteFs.entry(hidden).kind, "unreadable", `an unreadable entry was answered as ${nodeWriteFs.entry(hidden).kind}`);
+      assert.equal(nodeWriteFs.read(hidden), undefined, "an unreadable entry was answered as readable");
+    }
+    chmodSync(locked, 0o700);
+    assert.equal(nodeWriteFs.entry(hidden).kind, "file", "the same path was not a file once it could be seen again");
+  } finally {
+    tree.remove();
+  }
+});
+
