@@ -70,18 +70,20 @@ orca-ide orchestration worker-start --agent <agent> [--model <model> [--effort <
 
 ## Record each started worker
 
-After each `worker-start` that returns a dispatch id, add a routing-log entry for that run:
+Once a worker that `worker-start` launched has settled, add one routing-log entry for that
+dispatch, with the attempt number at this step and the result in one line:
 
 ```sh
 node "$HOME/.orca/scripts/agent-teams/team-cli.mjs" log add \
   --dispatch <dispatch-id> --member "<member name>" --task "<original task>" \
-  --reason "<why this member or fallback was chosen>" --file "<canonical team file>"
+  --reason "<why this member or fallback was chosen>" --attempt <n> \
+  --result "<the outcome in one line>" --file "<canonical team file>"
 ```
 
 Log retries and fallback runs separately, using each new dispatch id. For a fallback, the reason
 names the provider error that caused the switch. Do not invent an id when the host did not start a
-worker. The command reads the effective agent and model from `worker-show`; if that read fails, it
-still records the run and marks those values `unconfirmed`.
+worker. The command reads the effective agent, model and any reported effort from `worker-show`;
+if that read fails, it still records the run and marks those values `unconfirmed`.
 
 ## When the worker hits a provider error
 

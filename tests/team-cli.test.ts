@@ -522,6 +522,7 @@ test("log add reads the launch from the worker's start options and logs it confi
     assert.equal(entry["readError"], undefined, "a confirmed launch carries no read failure");
     assert.equal(entry["agent"], "pi");
     assert.equal(entry["model"], "ran-model", "the model that ran is the effective one, not the one that was asked for");
+    assert.equal(entry["effort"], "low");
   } finally {
     cli.dispose();
     each.tree.remove();
@@ -644,6 +645,7 @@ test("log add falls back to the requested launch where no effective value was re
     assert.equal(entry["launchRead"], "confirmed");
     assert.equal(entry["agent"], "antigravity");
     assert.equal(entry["model"], "asked-model", "the only recorded values are the requested ones, and they are still the host's");
+    assert.equal(entry["effort"], undefined, "a requested effort does not claim what ran");
   } finally {
     cli.dispose();
     each.tree.remove();
@@ -657,19 +659,23 @@ test("summary counts each recorded agent and model and accepts repeated local mo
   const cli = fakeCli({
     "orca-ide": {
       [JSON.stringify(first)]: {
-        stdout: JSON.stringify({ ok: true, result: { launch: { effective: { agent: "pi", model: "local-model" } } } }),
+        stdout: JSON.stringify({ ok: true, result: { launch: { effective: { agent: "pi", model: "local-model", effort: "low" } } } }),
       },
       [JSON.stringify(second)]: {
-        stdout: JSON.stringify({ ok: true, result: { launch: { effective: { agent: "antigravity", model: "hosted-model" } } } }),
+        stdout: JSON.stringify({ ok: true, result: { launch: { effective: { agent: "antigravity", model: "hosted-model", effort: "high" } } } }),
       },
     },
   });
   const env = { ...cli.env, HOME: cli.home, ORCA_CLI_COMMAND: join(cli.dir, "orca-ide") };
   try {
-    for (const [dispatch, reason] of [["dispatch-local", "Runs on the local tier"], ["dispatch-hosted", "Needs a hosted model"]]) {
+    for (const [index, [dispatch, reason, attempt, result]] of [
+      ["dispatch-hosted", "Needs a hosted model", "1", "Needs another attempt"],
+      ["dispatch-local", "Runs on the local tier", "2", "Succeeded"],
+    ].entries()) {
+      const at = new Date(CLOCK.getTime() + index * 1000);
       const logged = await each.run(
-        ["log", "add", "--dispatch", dispatch, "--member", "Engineer", "--task", "Implement the change", "--reason", reason ?? "", "--file", each.target],
-        { env },
+        ["log", "add", "--dispatch", dispatch!, "--member", "Engineer", "--task", "Implement the change", "--reason", reason!, "--attempt", attempt!, "--result", result!, "--file", each.target],
+        { env, now: () => at },
       );
       assert.equal(logged.code, EXIT_OK, `${logged.out}\n${logged.err}`);
     }
@@ -679,6 +685,11 @@ test("summary counts each recorded agent and model and accepts repeated local mo
       { env },
     );
     assert.equal(summary.code, EXIT_OK, summary.err);
+    const entries = summary.out.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line) as Record<string, unknown>);
+    assert.deepEqual(entries.map(({ dispatch, agent, model, effort, attempt, result }) => ({ dispatch, agent, model, effort, attempt, result })), [
+      { dispatch: "dispatch-hosted", agent: "antigravity", model: "hosted-model", effort: "high", attempt: 1, result: "Needs another attempt" },
+      { dispatch: "dispatch-local", agent: "pi", model: "local-model", effort: "low", attempt: 2, result: "Succeeded" },
+    ]);
     assert.match(summary.out, /2 logged dispatches/);
     assert.match(summary.out, /agent antigravity: 1/);
     assert.match(summary.out, /agent pi: 1/);
@@ -687,6 +698,41 @@ test("summary counts each recorded agent and model and accepts repeated local mo
     assert.match(summary.out, /local share: 1\/2 \(50%\)/);
   } finally {
     cli.dispose();
+    each.tree.remove();
+  }
+});
+
+test("summary reads an older entry without the new fields", async () => {
+  const each = harness();
+  const cli = fakeCli({});
+  const env = { ...cli.env, HOME: cli.home };
+  try {
+    const teamKey = createHash("sha256").update(each.target).digest("hex");
+    const dir = join(cli.home, ".orca", "scripts", "agent-teams", "dispatch-log", teamKey);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "old.json"), JSON.stringify({
+      recordedAt: CLOCK.toISOString(), dispatch: "old-dispatch", agent: "pi", model: "local-model",
+    }));
+    const summary = await each.run(["summary", "--file", each.target], { env });
+    assert.equal(summary.code, EXIT_OK, summary.err);
+    assert.match(summary.out, /"dispatch":"old-dispatch"/);
+    assert.match(summary.out, /agent pi: 1/);
+  } finally {
+    cli.dispose();
+    each.tree.remove();
+  }
+});
+
+test("log add refuses invalid attempt and result values before writing", async () => {
+  const each = harness();
+  try {
+    const args = ["log", "add", "--dispatch", "d", "--member", "Engineer", "--task", "Task", "--reason", "Reason"];
+    for (const extra of [["--attempt", "0"], ["--attempt", "-1"], ["--attempt", "1.5"], ["--result", " "]]) {
+      const run = await each.run([...args, ...extra, "--file", each.target]);
+      assert.equal(run.code, EXIT_REFUSED);
+    }
+    assert.equal(each.fs.writes().length, 0);
+  } finally {
     each.tree.remove();
   }
 });

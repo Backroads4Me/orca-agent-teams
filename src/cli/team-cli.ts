@@ -49,7 +49,7 @@
 //   team-cli member remove <name> [--index <n>] [--file <path>] [--yes]
 //   team-cli member enable|disable <name> [--index <n>] [--file <path>] [--yes]
 //   team-cli lead set [--name <n>] [--bot <bot id>] [--instructions <t>] [--file <path>] [--yes]
-//   team-cli log add --dispatch <id> --member <name> --task <line> --reason <why> [--file <path>]
+//   team-cli log add --dispatch <id> --member <name> --task <line> --reason <why> [--attempt <n>] [--result <text>] [--file <path>]
 //   team-cli summary [--local <model> ...] [--file <path>]
 //
 // Fields a member verb accepts: --whenToUse, --notFor, --agent, --model, --effort,
@@ -157,6 +157,8 @@ const LOG_FLAGS: Record<string, FlagSpec> = {
   member: { kind: "text" },
   task: { kind: "text" },
   reason: { kind: "text" },
+  attempt: { kind: "integer" },
+  result: { kind: "text" },
 };
 
 /** Repeated `--local` values identify which model counts toward the local share. */
@@ -205,7 +207,7 @@ export function usageText(cwd: string): string[] {
     `  ${bin} member remove <name> [--index <n>] [--file <path>] [--yes]`,
     `  ${bin} member ${MEMBER_ACTIONS.filter((a) => a === "enable" || a === "disable").join("|")} <name> [--index <n>] [--file <path>] [--yes]`,
     `  ${bin} lead set [--name <n>] [--bot <bot id>] [--instructions <t>] [--file <path>] [--yes]`,
-    `  ${bin} log add --dispatch <id> --member <name> --task <line> --reason <why> [--file <path>]`,
+    `  ${bin} log add --dispatch <id> --member <name> --task <line> --reason <why> [--attempt <n>] [--result <text>] [--file <path>]`,
     `  ${bin} summary [--local <model> ...] [--file <path>]`,
     `  ${bin} help`,
     "",
@@ -220,7 +222,7 @@ export function usageText(cwd: string): string[] {
     `  ${FIELD_FLAG_NAMES.map((f) => `--${f}`).join(", ")}.`,
     "  Naming an optional one with an empty value clears it; --folders takes a comma-separated list.",
     "  `log add` reads the worker's effective launch from `orchestration worker-show --dispatch <id> --json --full`.",
-    "  `summary` counts recorded runs by agent and model; repeat `--local <model>` to calculate the local share.",
+    "  `summary` lists recorded runs and counts them by agent and model; repeat `--local <model>` to calculate the local share.",
     "  `agents` lists installed agent ids; `models <agent>` lists that agent's available models.",
     "  In this repository `sh dev/orca-cli.sh agent installed --json` also lists the agent CLIs.",
     "",
@@ -256,7 +258,7 @@ export type Command =
       yes: boolean;
     }
   | { verb: "lead"; action: "set"; fields: Record<string, FlagValue>; file?: string; yes: boolean }
-  | { verb: "log"; action: "add"; dispatch: string; member: string; task: string; reason: string; file?: string }
+  | { verb: "log"; action: "add"; dispatch: string; member: string; task: string; reason: string; attempt?: number; result?: string; file?: string }
   | { verb: "summary"; file?: string; local: string[] }
   | { verb: "help" };
 
@@ -462,7 +464,13 @@ export function parseCommand(argv: readonly string[]): Command | UsageFailure {
     if (member === undefined) return { usage: "log add needs --member <name>" };
     if (task === undefined) return { usage: "log add needs --task <line>" };
     if (reason === undefined) return { usage: "log add needs --reason <why>" };
-    return { verb, action: "add", dispatch, member, task, reason, ...fileField };
+    const attempt = fields["attempt"];
+    if (attempt !== undefined && (typeof attempt !== "number" || !Number.isSafeInteger(attempt) || attempt < 1)) {
+      return { usage: "--attempt needs a positive whole number" };
+    }
+    const result = required("result");
+    if (fields["result"] !== undefined && result === undefined) return { usage: "--result needs nonblank text" };
+    return { verb, action: "add", dispatch, member, task, reason, ...(attempt === undefined ? {} : { attempt }), ...(result === undefined ? {} : { result }), ...fileField };
   }
 
   if (verb === "member") {
@@ -990,7 +998,7 @@ async function runAgentList(command: Extract<Command, { verb: "agents" | "models
   return EXIT_OK;
 }
 
-type LaunchValues = { agent: string; model: string; readError?: string };
+type LaunchValues = { agent: string; model: string; effort?: string; readError?: string };
 
 function hashKey(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -1004,12 +1012,12 @@ function routingLogDir(home: string, teamPath: string): string {
 /**
  * One launch field, read across every place the launch record can sit.
  *
- * The values the run actually used are the `effective` ones, so every effective value beats every
- * requested one, and a requested value answers only where no place carries an effective value.
+ * The values the run actually used are the `effective` ones. Agent and model fall back to the
+ * requested values where no place carries an effective value; effort has no such fallback.
  * A blank, a null and an absent value are all the same answer: nothing was recorded.
  */
-function launchField(records: readonly Record<string, unknown>[], field: "agent" | "model"): string | undefined {
-  for (const set of ["effective", "requested"] as const) {
+function launchField(records: readonly Record<string, unknown>[], field: "agent" | "model" | "effort"): string | undefined {
+  for (const set of field === "effort" ? ["effective"] : ["effective", "requested"]) {
     for (const record of records) {
       const value = asRecord(record[set])[field];
       if (typeof value === "string" && value.trim() !== "") return value;
@@ -1041,14 +1049,16 @@ function workerLaunchValues(dispatch: string, deps: CliDeps): LaunchValues {
     const records = [asRecord(result["launch"]), asRecord(worker["launch"]), asRecord(startOptions["launch"])];
     const agent = launchField(records, "agent");
     const model = launchField(records, "model");
+    const effort = launchField(records, "effort");
     if (agent === undefined || model === undefined) {
       return {
         agent: "unconfirmed",
         model: "unconfirmed",
+        ...(effort === undefined ? {} : { effort }),
         readError: "worker-show did not report the agent and model that ran",
       };
     }
-    return { agent, model };
+    return { agent, model, ...(effort === undefined ? {} : { effort }) };
   } catch (error) {
     return { agent: "unconfirmed", model: "unconfirmed", readError: error instanceof Error ? error.message : String(error) };
   }
@@ -1075,6 +1085,9 @@ function runLogAdd(command: Extract<Command, { verb: "log" }>, deps: CliDeps): n
     reason: command.reason,
     agent: launch.agent,
     model: launch.model,
+    ...(launch.effort === undefined ? {} : { effort: launch.effort }),
+    ...(command.attempt === undefined ? {} : { attempt: command.attempt }),
+    ...(command.result === undefined ? {} : { result: command.result }),
     launchRead: launch.readError === undefined ? "confirmed" : "unconfirmed",
     ...(launch.readError === undefined ? {} : { readError: launch.readError }),
   };
@@ -1096,12 +1109,13 @@ function runLogAdd(command: Extract<Command, { verb: "log" }>, deps: CliDeps): n
   return EXIT_OK;
 }
 
-type RoutingEntry = { agent: string; model: string };
+type RoutingEntry = { agent: string; model: string; recordedAt?: string };
 
 function isRoutingEntry(value: unknown): value is RoutingEntry {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const entry = value as Record<string, unknown>;
-  return typeof entry["agent"] === "string" && typeof entry["model"] === "string";
+  return typeof entry["agent"] === "string" && typeof entry["model"] === "string"
+    && (entry["recordedAt"] === undefined || typeof entry["recordedAt"] === "string");
 }
 
 function runSummary(command: Extract<Command, { verb: "summary" }>, deps: CliDeps): number {
@@ -1135,11 +1149,12 @@ function runSummary(command: Extract<Command, { verb: "summary" }>, deps: CliDep
     } catch {
       return refuse(deps, `${path} is not valid JSON; no partial summary was printed`);
     }
-    if (!isRoutingEntry(parsed)) return refuse(deps, `${path} has no agent and model fields; no partial summary was printed`);
+    if (!isRoutingEntry(parsed)) return refuse(deps, `${path} is not a valid routing entry; no partial summary was printed`);
     entries.push(parsed);
   }
 
-  const counts = (key: keyof RoutingEntry): [string, number][] => {
+  entries.sort((left, right) => (left.recordedAt ?? "").localeCompare(right.recordedAt ?? ""));
+  const counts = (key: "agent" | "model"): [string, number][] => {
     const totals = new Map<string, number>();
     for (const entry of entries) totals.set(entry[key], (totals.get(entry[key]) ?? 0) + 1);
     return [...totals.entries()].sort(([left], [right]) => left.localeCompare(right));
@@ -1150,6 +1165,7 @@ function runSummary(command: Extract<Command, { verb: "summary" }>, deps: CliDep
 
   const dispatchWord = entries.length === 1 ? "logged dispatch" : "logged dispatches";
   deps.out(`${MESSAGE_PREFIX} ${loaded.team.team.name}: ${entries.length} ${dispatchWord}`);
+  for (const entry of entries) deps.out(JSON.stringify(entry));
   for (const [agent, count] of counts("agent")) deps.out(`agent ${agent}: ${count}`);
   for (const [model, count] of counts("model")) deps.out(`model ${model}: ${count}`);
   deps.out(`local share: ${localRuns}/${entries.length} (${String(localPercent)}%)`);
