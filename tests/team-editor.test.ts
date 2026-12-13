@@ -22,7 +22,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { mockEditorHost } from "orca/testing";
-import ts from "typescript";
+// TypeScript 7 does not ship the compiler API this parser uses.
+import ts from "@typescript/typescript6";
 
 import { BROWSER_FILE_LIMIT_BYTES, EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES } from "../dev/browser-targets.ts";
 import { tempTree } from "../dev/fixtures.ts";
