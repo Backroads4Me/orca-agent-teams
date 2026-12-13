@@ -13,6 +13,9 @@ import { EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES, MCP_SERVER_ENTRY, MCP_SERVER_O
 // deliberately one import and one call (at the foot of this file) so a branch that adds a build
 // step merges beside it rather than rewriting it.
 import { buildTeamArtifacts } from "./dev/team-cli-build.ts";
+import { requireOrcaTypes } from "./dev/orca-types.ts";
+
+requireOrcaTypes();
 
 // The option sets come from `dev/browser-targets.ts`, which the browser-safety test builds
 // with the same options: what the build does and what the guard checks cannot then differ.
