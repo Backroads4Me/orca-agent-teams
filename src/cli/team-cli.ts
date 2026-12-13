@@ -40,6 +40,9 @@
 // Usage:
 //   team-cli validate [--file <path>] [--json]
 //   team-cli show [--file <path>] [--json]
+//   team-cli agents [--json]
+//   team-cli models <agent> [--json]
+//   team-cli apply <file> [--file <target>] [--yes]
 //   team-cli create (--preset <id> | --from <path>) --file <path> [--team-name <name>] [--yes]
 //   team-cli member add <name> --agent <id> --whenToUse <text> --writes <true|false> [fields] [--file <path>] [--yes]
 //   team-cli member set <name> [fields] [--file <path>] [--yes]
@@ -87,6 +90,7 @@ import {
   type ReadFs,
 } from "../shared/team-target.ts";
 import { describeCreateReadBack, describeCreateWrite, equalBytes, isExistsError, nodeWriteFs, readBack, readBackBytes, type ByteReadBack, type ReadBack, type WriteFs } from "../worker/fs-writer.ts";
+import { gatherAgentFacts } from "../worker/agent-facts.ts";
 import { createTeamFile, loadTeamFile, saveTeamFile, teamFileText, type CreateOutcome } from "../worker/teams.ts";
 
 /** Nothing refused the file. Not a claim that the team can run: see the exit-code rule above. */
@@ -110,7 +114,7 @@ export type FlagValue = string | boolean | string[] | number;
 
 /** What a member verb can do to the member list. */
 /** The verbs the command takes, in the order help and every refusal lists them. */
-export const VERBS = ["validate", "show", "create", "member", "lead", "log", "summary"] as const;
+export const VERBS = ["validate", "show", "agents", "models", "apply", "create", "member", "lead", "log", "summary"] as const;
 
 
 export const MEMBER_ACTIONS = ["add", "set", "remove", "enable", "disable"] as const;
@@ -191,6 +195,9 @@ export function usageText(cwd: string): string[] {
     "Usage:",
     `  ${bin} validate [--file <path>] [--json]`,
     `  ${bin} show [--file <path>] [--json]`,
+    `  ${bin} agents [--json]`,
+    `  ${bin} models <agent> [--json]`,
+    `  ${bin} apply <file> [--file <target>] [--yes]`,
     `  ${bin} create --list`,
     `  ${bin} create (--preset <id> | --from <path>) --file <path> [--team-name <name>] [--yes]`,
     `  ${bin} member add <name> --agent <id> --whenToUse <text> --writes <true|false> [fields] [--file <path>] [--yes]`,
@@ -205,18 +212,17 @@ export function usageText(cwd: string): string[] {
     "Where the team file is, in the order it is looked for:",
     ...teamLocationSteps(cwd).map((step, index) => `  ${index + 1}. ${step}`),
     "",
-    "Every verb but `create --list` and `help` names its file with --file, or is answered from the",
-    "location above. `create` and the editing verbs show their change and write nothing until the",
-    "same command is re-run with --yes; a file they do write is backed up beside itself first.",
+    "Team verbs name their file with --file, or are answered from the",
+    "location above. `create`, `apply`, `member` and `lead` show their change and write nothing until",
+    "the same command is re-run with --yes; a file they do write is backed up beside itself first.",
     "",
     "Fields a member verb takes:",
     `  ${FIELD_FLAG_NAMES.map((f) => `--${f}`).join(", ")}.`,
     "  Naming an optional one with an empty value clears it; --folders takes a comma-separated list.",
     "  `log add` reads the worker's effective launch from `orchestration worker-show --dispatch <id> --json --full`.",
     "  `summary` counts recorded runs by agent and model; repeat `--local <model>` to calculate the local share.",
-    "  An agent id comes from the Orca executable's `agent installed --json`, which lists the",
-    "  agent CLIs on this host: `sh dev/orca-cli.sh agent installed --json` runs it the way",
-    "  this repository does, since a bare `orca` is the screen reader on Linux.",
+    "  `agents` lists installed agent ids; `models <agent>` lists that agent's available models.",
+    "  In this repository `sh dev/orca-cli.sh agent installed --json` also lists the agent CLIs.",
     "",
     "What the lines mean, and what the command returns:",
     "  a plain line    a failure of the file's own shape: it fails the run.",
@@ -235,6 +241,9 @@ export function usageText(cwd: string): string[] {
 export type Command =
   | { verb: "validate"; file?: string; json: boolean }
   | { verb: "show"; file?: string; json: boolean }
+  | { verb: "agents"; json: boolean }
+  | { verb: "models"; agent: string; json: boolean }
+  | { verb: "apply"; source: string; file?: string; yes: boolean }
   | { verb: "create"; list: true }
   | { verb: "create"; preset?: string; from?: string; file?: string; teamName?: string; yes: boolean }
   | {
@@ -346,6 +355,10 @@ export function parseCommand(argv: readonly string[]): Command | UsageFailure {
         else positionals.push(token);
         continue;
       }
+      if (verb === "models" || verb === "apply") {
+        positionals.push(token);
+        continue;
+      }
       return { usage: `${verb} takes no argument; did you mean --file ${token}?` };
     }
     const equals = token.indexOf("=");
@@ -360,7 +373,7 @@ export function parseCommand(argv: readonly string[]): Command | UsageFailure {
     if (equals !== -1) raw = token.slice(equals + 1);
     else {
       const next = argv[at + 1];
-      if (next === undefined || next.startsWith("--")) raw = "true";
+      if (next === undefined || next.startsWith("--") || (verb === "models" && controlName === "json" && next !== "true" && next !== "false")) raw = "true";
       else {
         raw = next;
         at += 1;
@@ -386,6 +399,22 @@ export function parseCommand(argv: readonly string[]): Command | UsageFailure {
 
   if (verb === "validate") return { verb, ...fileField, json: bool("json") };
   if (verb === "show") return { verb, ...fileField, json: bool("json") };
+  if (verb === "agents" || verb === "models") {
+    const unexpected = Object.keys(control).find((key) => key !== "json");
+    if (unexpected !== undefined) return { usage: `${verb} has no --${unexpected} flag` };
+    if (verb === "agents") {
+      if (positionals.length > 0) return { usage: "agents takes no argument" };
+      return { verb, json: bool("json") };
+    }
+    if (positionals.length !== 1 || positionals[0]?.trim() === "") return { usage: "models needs one agent id" };
+    return { verb, agent: positionals[0]!, json: bool("json") };
+  }
+  if (verb === "apply") {
+    const unexpected = Object.keys(control).find((key) => key !== "file" && key !== "yes");
+    if (unexpected !== undefined) return { usage: `${verb} has no --${unexpected} flag` };
+    if (positionals.length !== 1 || positionals[0]?.trim() === "") return { usage: "apply needs one proposal file" };
+    return { verb, source: positionals[0]!, ...fileField, yes };
+  }
   if (verb === "create") {
     if (positionals.length > 0) return { usage: "create takes no argument; its source is --preset or --from" };
     // `--list` answers on its own, before the source is asked for: a person choosing a preset
@@ -945,6 +974,22 @@ function runShow(command: Extract<Command, { verb: "show" }>, deps: CliDeps): nu
   return EXIT_OK;
 }
 
+async function runAgentList(command: Extract<Command, { verb: "agents" | "models" }>, deps: CliDeps): Promise<number> {
+  const facts = await gatherAgentFacts({ env: deps.env });
+  if ("reason" in facts) return refuse(deps, facts.reason);
+  let values = facts.installedAgents;
+  if (command.verb === "models") {
+    if (!facts.installedAgents.includes(command.agent)) return refuse(deps, `unknown agent "${command.agent}"`);
+    const record = facts.agents[command.agent];
+    if (record === undefined) return refuse(deps, `no facts for agent "${command.agent}"`);
+    if (record.listing.state === "failed") return refuse(deps, record.listing.reason);
+    values = record.listing.state === "listed" ? record.listing.models : [];
+  }
+  if (command.json) deps.out(JSON.stringify(values, null, 2));
+  else for (const value of values) deps.out(value);
+  return EXIT_OK;
+}
+
 type LaunchValues = { agent: string; model: string; readError?: string };
 
 function hashKey(value: string): string {
@@ -1262,7 +1307,7 @@ function backupRefusal(path: string, backup: string, back: ByteReadBack, words: 
   return `${opening}. ${observed}. Nothing was written to ${path}. This command removes nothing, so whatever stands at ${backup} is still there. Remove ${backup}, and run the edit again`;
 }
 
-function runEdit(command: Extract<Command, { verb: "member" | "lead" }>, deps: CliDeps): number {
+function runEdit(command: Extract<Command, { verb: "member" | "lead" | "apply" }>, deps: CliDeps): number {
   const target = targetOf(command, deps);
   if ("refusal" in target) return refuse(deps, target.refusal);
   const path = target.path;
@@ -1275,13 +1320,32 @@ function runEdit(command: Extract<Command, { verb: "member" | "lead" }>, deps: C
   const loaded = loadTeamFile(path, deps.readFs);
   if (!loaded.ok) return refuse(deps, readRefusal(loaded));
 
-  const source = parseSource(loaded.text, path);
-  if (!("value" in source)) return refuse(deps, source.reason);
+  let proposed: unknown;
+  let text: string;
+  let summary: string;
+  if (command.verb === "apply") {
+    const sourcePath = resolveAgainst(deps.cwd, command.source);
+    const sourceText = deps.readFs.read(sourcePath);
+    if (sourceText === undefined) return refuse(deps, `${sourcePath} could not be read; nothing was written`);
+    try {
+      proposed = JSON.parse(sourceText) as unknown;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return refuse(deps, `${sourcePath} is not valid JSON: ${reason}; nothing was written`);
+    }
+    text = sourceText;
+    summary = `the proposal from ${sourcePath}`;
+  } else {
+    const source = parseSource(loaded.text, path);
+    if (!("value" in source)) return refuse(deps, source.reason);
+    const edit = applyEdit(command, loaded.team, source.value);
+    if (!edit.ok) return refuse(deps, edit.reason);
+    proposed = edit.proposed;
+    text = teamFileText(proposed);
+    summary = edit.summary;
+  }
 
-  const edit = applyEdit(command, loaded.team, source.value);
-  if (!edit.ok) return refuse(deps, edit.reason);
-
-  const answer = validateTeam(edit.proposed);
+  const answer = validateTeam(proposed);
   if (gateIssues(answer, "save").length > 0) {
     // Refused with or without `--yes`: the save gate is not a confirmation prompt, and an
     // invalid file is never produced by this CLI.
@@ -1292,13 +1356,12 @@ function runEdit(command: Extract<Command, { verb: "member" | "lead" }>, deps: C
   }
 
 
-  const text = teamFileText(edit.proposed);
   if (text === loaded.text) {
     deps.out(`${MESSAGE_PREFIX} ${path} already holds exactly these bytes; nothing was written`);
     return EXIT_OK;
   }
 
-  deps.out(`${MESSAGE_PREFIX} would write ${path} (${target.origin}): ${edit.summary}`);
+  deps.out(`${MESSAGE_PREFIX} would write ${path} (${target.origin}): ${summary}`);
   printDiff(deps, path, text, false);
   if (!command.yes) return dryRunStop(deps, path);
 
@@ -1355,6 +1418,7 @@ function runEdit(command: Extract<Command, { verb: "member" | "lead" }>, deps: C
 export async function run(command: Command, deps: CliDeps): Promise<number> {
   if (command.verb === "validate") return runValidate(command, deps);
   if (command.verb === "show") return runShow(command, deps);
+  if (command.verb === "agents" || command.verb === "models") return runAgentList(command, deps);
   if (command.verb === "create") return "list" in command ? runListPresets(deps) : runCreate(command, deps);
   if (command.verb === "help") return runHelp(deps);
   if (command.verb === "log") return runLogAdd(command, deps);

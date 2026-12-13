@@ -120,6 +120,87 @@ function harness(options: { team?: string; env?: Record<string, string | undefin
 
 // ------------------------------------------------------------------ the verbs
 
+test("agents and models report the fake host's listings and distinguish missing lists from failures", async () => {
+  const cli = fakeCli({
+    "orca-ide": {
+      [JSON.stringify(["agent", "installed", "--json"])]: {
+        stdout: JSON.stringify({ ok: true, result: { agents: ["pi", "antigravity", "claude"].map((id) => ({ id })) } }),
+      },
+    },
+    pi: {
+      [JSON.stringify(["--list-models"])]: { stdout: "provider model context max-out thinking images\ntestllm one 8K 4K yes yes\n" },
+      [JSON.stringify(["--help"])]: { stdout: "" },
+    },
+    agy: {
+      [JSON.stringify(["models"])]: { stdout: "hosted-one\tHosted One\nhosted-one-high\tHosted One high\n" },
+      [JSON.stringify(["--help"])]: { stdout: "" },
+    },
+    claude: { [JSON.stringify(["--help"])]: { stdout: "" } },
+  });
+  const each = harness({ env: { ...cli.env, ORCA_CLI_COMMAND: join(cli.dir, "orca-ide") } });
+  try {
+    assert.equal((await each.run(["agents"])).out, "pi\nantigravity\nclaude");
+    assert.deepEqual(JSON.parse((await each.run(["agents", "--json"])).out), ["pi", "antigravity", "claude"]);
+    assert.equal((await each.run(["models", "pi"])).out, "testllm/one");
+    assert.deepEqual(JSON.parse((await each.run(["models", "--json", "antigravity"])).out), ["hosted-one"]);
+    const empty = await each.run(["models", "claude"]);
+    assert.equal(empty.code, EXIT_OK);
+    assert.equal(empty.out, "");
+    const unknown = await each.run(["models", "missing"]);
+    assert.equal(unknown.code, EXIT_REFUSED);
+    assert.match(unknown.err, /unknown agent "missing"/);
+    cli.setAnswers("pi", { [JSON.stringify(["--list-models"])]: { exit: 1, stderr: "listing failed" } });
+    const failed = await each.run(["models", "pi"]);
+    assert.equal(failed.code, EXIT_REFUSED);
+    assert.match(failed.err, /listing failed/);
+    assert.equal((await each.run(["models"])).code, EXIT_REFUSED);
+  } finally {
+    each.tree.remove();
+    cli.dispose();
+  }
+});
+
+test("apply shows a whole proposal, then with --yes writes it to the selected team byte for byte", async () => {
+  const each = harness();
+  try {
+    const proposal = `${JSON.stringify(validTeam({ team: { name: "Proposed" } }))}\n`;
+    const source = each.tree.write("proposal.json", proposal);
+    const before = each.bytes();
+    const dry = await each.run(["apply", source], { env: { AGENT_TEAMS_TEAM: each.target } });
+    assert.equal(dry.code, EXIT_OK, dry.err);
+    assert.equal(each.bytes(), before);
+    assert.deepEqual(each.fs.writes(), []);
+    const run = await each.run(["apply", source, "--yes"], { env: { AGENT_TEAMS_TEAM: each.target } });
+    assert.equal(run.code, EXIT_OK, run.err);
+    assert.equal(each.bytes(), proposal);
+    assert.equal(each.bytes(`${each.target}.bak-20261207T050000000Z`), before);
+  } finally {
+    each.tree.remove();
+  }
+});
+
+test("apply reports invalid proposals without writing to the target", async () => {
+  const each = harness();
+  try {
+    const before = each.bytes();
+    const source = each.tree.write("proposal.json", JSON.stringify({ schemaVersion: 1, team: {}, lead: {}, members: [] }));
+    const run = await each.run(["apply", source, "--file", each.target, "--yes"]);
+    assert.equal(run.code, EXIT_INVALID, run.err);
+    assert.match(run.out, /would not be a valid team/);
+    assert.match(run.out, /team\.name:/);
+    assert.match(run.out, /nothing was written/);
+    assert.equal(each.bytes(), before);
+    assert.deepEqual(each.fs.writes(), []);
+    each.tree.write("broken.json", "{");
+    const malformed = await each.run(["apply", "broken.json", "--file", each.target, "--yes"]);
+    assert.equal(malformed.code, EXIT_REFUSED);
+    assert.match(malformed.err, /not valid JSON/);
+    assert.equal(each.bytes(), before);
+  } finally {
+    each.tree.remove();
+  }
+});
+
 test("validate reads the file the owner named and exits 0 with the report on stdout", async () => {
   const each = harness();
   const run = await each.run(["validate", "--file", each.target]);
