@@ -6,7 +6,7 @@
 // bar item and the MCP health check with no panel open.
 //
 // The status line is S6's whole user-visible surface, and it is deliberately small:
-// `Profiles: not checked` until a check finishes, then a line that names which state
+// `Teams: not checked` until a check finishes, then a line that names which state
 // the team file is in. The number in it is the count of problems, and four things count:
 //
 //   - a structure issue in the resolved team file, which is the layer save refuses on;
@@ -28,8 +28,8 @@
 //
 // The count and the tone are two quantities, not one. Success tone means exactly: the
 // check finished, the team answer is `team`, and the count is zero. Everything else names
-// its state instead of borrowing a digit - `Profiles: no team file`, `Profiles: choose a
-// team file`, `Profiles: could not read <dir>`, `Profiles: the check failed`. An ambiguous
+// its state instead of borrowing a digit - `Teams: no team file`, `Teams: choose a
+// team file`, `Teams: could not read <dir>`, `Teams: the check failed`. An ambiguous
 // resolution counts zero problems, because nothing is known wrong with either candidate,
 // and still forbids the success tone: the bar's number is the problem count, and one digit
 // cannot carry two meanings.
@@ -248,7 +248,7 @@ function plural(count: number, word: string): string {
  *
  * The digit in `text` is the problem count and nothing else, which is why a state that is not a
  * read team names itself instead: an ambiguous directory counts zero problems and must not read
- * as `Profiles: OK`, and a file nobody could read is a problem whoever pointed at it.
+ * as `Teams: OK`, and a file nobody could read is a problem whoever pointed at it.
  */
 export function statusFrom(answer: TeamAnswer, problems: readonly string[], hostFactsUnavailable: readonly string[]): WorkerStatus {
   const named = hostFactsUnavailable.length === 0 ? "" : ` (host facts unavailable: ${hostFactsUnavailable.join(", ")})`;
@@ -277,8 +277,8 @@ export function statusFrom(answer: TeamAnswer, problems: readonly string[], host
  * rule one clause further along. `no problems` is a verdict about the owner's profiles rather than a
  * report of what the check did, so it sits under `team` alone, where a team the worker read with
  * nothing left to count against it is the only way to reach it. `none` and `ambiguous` used to reach
- * it through an empty problem list, which put `Profiles: no team file` and "nothing is wrong" in the
- * same tooltip, and `Profiles: choose a team file` above a tooltip that said so while the next
+ * it through an empty problem list, which put `Teams: no team file` and "nothing is wrong" in the
+ * same tooltip, and `Teams: choose a team file` above a tooltip that said so while the next
  * clause named the two files sitting unchosen. Each state says what its own answer established; the
  * sentences are chosen by the answer's state and nothing else, and `tests/worker.test.ts` holds it.
  */
@@ -674,7 +674,7 @@ function failureLine(path: string, failure: string): string {
  *
  * A file the plugin resolved and could not read is one problem whoever pointed at it: whether the
  * owner named it changes nothing about whether the plugin read it, which is why the old
- * named/unnamed split, the one that showed `Profiles: OK` over a file the tooltip admitted it
+ * named/unnamed split, the one that showed `Teams: OK` over a file the tooltip admitted it
  * could not read, is gone. An ambiguous directory contributes nothing, because nothing is known
  * wrong with either candidate; what it forbids is the success tone, not the count. A directory the
  * search could not list contributes one, because "nothing is wrong" is not claimable about a
@@ -1334,7 +1334,7 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
 
   /**
    * One check, aimed or not. A check that threw has to say so: left alone, the item keeps the
-   * line it had, which for a check that died on its first run means `Profiles: not checked` forever
+   * line it had, which for a check that died on its first run means `Teams: not checked` forever
    * - and nobody can tell a crashed check apart from a pending one, which is the one thing the
    * pending state is allowed to look like.
    *

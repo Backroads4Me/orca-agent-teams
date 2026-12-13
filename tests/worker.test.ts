@@ -501,7 +501,7 @@ test("the status line goes checking, then the unverified reading, then the count
     const first = orca.calls.find((call) => call.method === "statusBar.update");
     assert.deepEqual(first?.params, {
       id: STATUS_BAR_ID,
-      text: "Profiles: not checked",
+      text: "Teams: not checked",
       tone: "neutral",
       tooltip: "Agent Teams: no check has run yet. Team file: not looked at yet",
     });
@@ -509,14 +509,14 @@ test("the status line goes checking, then the unverified reading, then the count
     const ok = await handle.refresh();
     // The loader validates without host facts, so every agent slot in the fixture is a question
     // this host never answered. A team nobody could ask about is not a team that passed.
-    assert.equal(ok.bar.text, "Profiles: 2 unverified");
+    assert.equal(ok.bar.text, "Teams: 2 unverified");
     assert.equal(ok.bar.tone, "warning", "unverified is not a pass: nothing was counted, and nothing was checked either");
     assert.equal(ok.problems.length, 0);
 
     teamFile(tree, BROKEN_TEAM);
     const broken = await handle.refresh();
     assert.equal(broken.problems.length > 0, true, "the broken team must produce problems");
-    assert.equal(broken.bar.text, `Profiles: ${String(broken.problems.length)}`, "the count on the line *is* the count of problems");
+    assert.equal(broken.bar.text, `Teams: ${String(broken.problems.length)}`, "the count on the line *is* the count of problems");
     assert.equal(broken.bar.tone, "warning");
     assert.match(broken.bar.tooltip, /Open the Agent Teams panel in the right sidebar/);
 
@@ -537,7 +537,7 @@ test("a stable copy that does not answer initialize is a problem", async () => {
     }));
     const result = await handle.check();
     assert.deepEqual(result.status.problems, [`${result.stablePath}: it did not answer initialize within 250 ms`]);
-    assert.equal(result.status.bar.text, "Profiles: 1");
+    assert.equal(result.status.bar.text, "Teams: 1");
   } finally {
     tree.remove();
   }
@@ -552,7 +552,7 @@ test("a file the plugin could not read counts as one problem whoever pointed at 
     const namedResult = await named.check();
     assert.equal(namedResult.status.problems.length, 1, "the file they pointed at cannot be read, and that is worth saying");
     assert.match(namedResult.status.problems[0] ?? "", /absent\.team\.json/);
-    assert.equal(namedResult.status.bar.text, "Profiles: 1");
+    assert.equal(namedResult.status.bar.text, "Teams: 1");
     assert.equal(namedResult.status.bar.tone, "warning");
 
     // The found route: the same unreadable file, reached by the search instead of named. The old
@@ -564,7 +564,7 @@ test("a file the plugin could not read counts as one problem whoever pointed at 
     const unnamedResult = await unnamed.check();
     assert.equal(unnamedResult.status.problems.length, 1, "found or named, an unreadable file is one problem either way");
     assert.match(unnamedResult.status.problems[0] ?? "", /found\.team\.json/);
-    assert.equal(unnamedResult.status.bar.text, "Profiles: 1", "the found route gets no green light for the same failure");
+    assert.equal(unnamedResult.status.bar.text, "Teams: 1", "the found route gets no green light for the same failure");
     assert.equal(unnamedResult.status.bar.tone, "warning");
     assert.notEqual(
       unnamedResult.status.bar.tooltip,
@@ -588,7 +588,7 @@ test("a check that threw says it failed instead of going on saying checking", as
     }));
     const status = await handle.refresh();
     assert.equal(status.checked, false, "a check that died is not a check that finished");
-    assert.equal(status.bar.text, "Profiles: the check failed", "and it is not a check that is still running either");
+    assert.equal(status.bar.text, "Teams: the check failed", "and it is not a check that is still running either");
     assert.equal(status.bar.tone, "warning");
     assert.equal(status.team.state, "checkFailed");
   } finally {
@@ -598,7 +598,7 @@ test("a check that threw says it failed instead of going on saying checking", as
 
 test("the status before any check has run is checking, and it is not a checked status", () => {
   const checking = checkingStatus();
-  assert.equal(checking.bar.text, "Profiles: not checked");
+  assert.equal(checking.bar.text, "Teams: not checked");
   assert.equal(checking.bar.tone, "neutral");
   assert.equal(checking.checked, false);
   assert.equal(checking.problems.length, 0);
@@ -712,7 +712,7 @@ test("the panel can read the status and the team, and the team it reads is the v
     // Awaited, because asking for the status now runs the check rather than returning the last
     // one: the panel's status line and the team body beneath it are answers from one moment.
     const status = (await orca.requests.get(STATUS_REQUEST)?.(undefined)) as WorkerStatus;
-    assert.equal(status.bar.text, "Profiles: 2 unverified");
+    assert.equal(status.bar.text, "Teams: 2 unverified");
 
     const answer = (await orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined)) as TeamAnswer;
     const team = rosterOf(answer);
@@ -817,7 +817,7 @@ test("mountWorker activates the worker as Orca starts it, and it writes nothing 
   try {
     assert.ok(worker.logs.some((line) => line.includes("plugin check")), "the worker says it is under a check");
     const texts = worker.host.callsOf("statusBar.update").map((params) => (params as { text: string }).text);
-    assert.ok(texts.includes("Profiles: not checked"), `the item was updated: ${texts.join(", ")}`);
+    assert.ok(texts.includes("Teams: not checked"), `the item was updated: ${texts.join(", ")}`);
     assert.deepEqual(worker.refusals, [], `the worker asked the host for nothing it would refuse: ${JSON.stringify(worker.refusals)}`);
     await worker.deactivate();
   } finally {
@@ -845,7 +845,7 @@ test("each request the worker answers is registered once, so one handler stands 
 
 test("the manifest declares the item and the command the worker updates", () => {
   assert.equal(manifest.contributes?.statusBarItems?.[0]?.id, STATUS_BAR_ID);
-  assert.equal(manifest.contributes?.statusBarItems?.[0]?.text, "Profiles: not checked", "the first text is the manifest's, and the worker agrees with it");
+  assert.equal(manifest.contributes?.statusBarItems?.[0]?.text, "Teams: not checked", "the first text is the manifest's, and the worker agrees with it");
   assert.ok(manifest.contributes?.commands?.some((command) => command.id === OPEN_TEAM_COMMAND), "the command the item names is declared");
 });
 
@@ -1018,18 +1018,18 @@ test("the line the bar carries and the screen the panel draws come from one chec
     const orca = mockOrca();
     const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
     const before = await handle.refresh();
-    assert.equal(before.bar.text, "Profiles: no team file", "with nothing on disk the line says the search found none");
+    assert.equal(before.bar.text, "Teams: no team file", "with nothing on disk the line says the search found none");
 
     // The file appears after the check that produced that line, which is the whole point: the
     // worker is not restarted, and nothing is pushed to it.
     const file = teamFile(tree, VALID_TEAM);
     const status = (await orca.requests.get(STATUS_REQUEST)?.(undefined)) as WorkerStatus;
     assert.equal(status.team.state, "team", "asking for the status runs the check again, so it answers the file as it now stands");
-    assert.equal(status.bar.text, "Profiles: 2 unverified", "and the line it carries is the same answer, not the one from before the file existed");
+    assert.equal(status.bar.text, "Teams: 2 unverified", "and the line it carries is the same answer, not the one from before the file existed");
 
     const pushed = orca.calls.filter((call) => call.method === "statusBar.update");
     const last = pushed.at(-1)?.params as { text: string };
-    assert.equal(last.text, "Profiles: 2 unverified", "and the item in the host's bar is brought round to what the screen was just given");
+    assert.equal(last.text, "Teams: 2 unverified", "and the item in the host's bar is brought round to what the screen was just given");
     const body = (await orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined)) as TeamAnswer;
     assert.equal("path" in body ? body.path : undefined, file, "and the body beneath them names that same file");
   } finally {
@@ -1050,16 +1050,16 @@ test("a panel aiming at a file of its own leaves the line the bar is carrying al
     const orca = mockOrca();
     const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
     const unaided = await handle.refresh();
-    assert.equal(unaided.bar.text, "Profiles: 1", "the file the search reaches is the refused one, and that is what the line carries");
+    assert.equal(unaided.bar.text, "Teams: 1", "the file the search reaches is the refused one, and that is what the line carries");
 
     const status = await handle.refresh(aimed);
     assert.equal("path" in status.team ? status.team.path : undefined, aimed, "the aimed check answers the file that was named");
     assert.equal("team" in status.team ? status.team.team : undefined, "Aimed team", "from that file and not from the searched one");
-    assert.equal(status.bar.text, "Profiles: 2 unverified", "and taken on its own this answer is amber for the slots nobody could look at");
+    assert.equal(status.bar.text, "Teams: 2 unverified", "and taken on its own this answer is amber for the slots nobody could look at");
     const pushed = orca.calls.filter((call) => call.method === "statusBar.update").at(-1)?.params as { text: string };
     assert.equal(
       pushed.text,
-      "Profiles: 1",
+      "Teams: 1",
       "and the item in the bar still carries the unaided answer, because an answer addressed to one panel is that panel's",
     );
 
@@ -1069,7 +1069,7 @@ test("a panel aiming at a file of its own leaves the line the bar is carrying al
     const again = await handle.refresh();
     assert.equal("path" in again.team ? again.team.path : undefined, join(tree.dir, "work.team.json"), "asking again with no aim is back to the search");
     const moved = orca.calls.filter((call) => call.method === "statusBar.update").at(-1)?.params as { text: string };
-    assert.equal(moved.text, "Profiles: 2 unverified", "and that is the act that repaints the line");
+    assert.equal(moved.text, "Teams: 2 unverified", "and that is the act that repaints the line");
   } finally {
     tree.remove();
   }

@@ -216,9 +216,9 @@ export const BAR_TEXT_LIMIT = 64;
  * becomes the ellipsis.
  */
 export function barDir(dir: string): string {
-  const whole = `Profiles: could not read ${dir}`;
+  const whole = `Teams: could not read ${dir}`;
   if (whole.length <= BAR_TEXT_LIMIT) return whole;
-  const marker = "Profiles: could not read …/";
+  const marker = "Teams: could not read …/";
   return `${marker}${dir.slice(-(BAR_TEXT_LIMIT - marker.length))}`;
 }
 
@@ -227,7 +227,7 @@ export function barDir(dir: string): string {
  *
  * The count is the number of entries the rules *counted* against the answer, which the worker
  * measured; the two numbers below it are read off the answer itself, so no surface can print a total
- * the validator did not raise. `Profiles: OK` is the last arm and the narrowest: a team the rules had
+ * the validator did not raise. `Teams: OK` is the last arm and the narrowest: a team the rules had
  * nothing to say about at all. Entries reported without being refused are listed on the panel, so the
  * line numbers them instead of calling the file clean, and entries this host could not check are
  * `unverified`, the validator's own layer name and the card's word, so the line and the card say one
@@ -237,21 +237,21 @@ export function barTextFor(answer: TeamAnswer, problems: readonly string[]): str
   const count = String(problems.length);
   switch (answer.state) {
     case "unchecked":
-      return "Profiles: not checked";
+      return "Teams: not checked";
     case "none":
-      return "Profiles: no team file";
+      return "Teams: no team file";
     case "unlistable":
       return barDir(answer.dir);
     case "unreadable":
     case "invalid":
     case "refused":
-      return `Profiles: ${count}`;
+      return `Teams: ${count}`;
     case "ambiguous":
-      return "Profiles: choose a team file";
+      return "Teams: choose a team file";
     case "checkFailed":
-      return "Profiles: the check failed";
+      return "Teams: the check failed";
     case "team": {
-      if (problems.length !== 0) return `Profiles: ${count}`;
+      if (problems.length !== 0) return `Teams: ${count}`;
       const reported = reportedCount(answer);
       const held = heldCount(answer);
       // Both figures when the answer carries both kinds of entry. An answer can hold entries the rules
@@ -266,9 +266,9 @@ export function barTextFor(answer: TeamAnswer, problems: readonly string[]): str
         const parts: string[] = [];
         if (held !== 0) parts.push(`${String(held)} ${UNVERIFIED_WORD}`);
         if (reported !== 0) parts.push(`${String(reported)} reported`);
-        return `Profiles: ${parts.join(", ")}`;
+        return `Teams: ${parts.join(", ")}`;
       }
-      return "Profiles: OK";
+      return "Teams: OK";
     }
   }
 }
@@ -338,7 +338,7 @@ export type TeamStatusLead = {
  * `unchecked` and `checkFailed` are the two states of the *check* rather than of the file:
  * nothing has answered yet, and the check threw. They carry no file facts precisely so a
  * crashed or pending check cannot be read as a finished one, which is the collapse that left
- * `Profiles: not checked` on screen forever.
+ * `Teams: not checked` on screen forever.
  */
 export type TeamAnswer =
   | { state: "unchecked" }

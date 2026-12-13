@@ -45,7 +45,7 @@
     "statusBarItems": [
       {
         "id": "status",
-        "text": "Profiles: not checked",
+        "text": "Teams: not checked",
         "icon": "bot",
         "tone": "neutral",
         "tooltip": "Agent Teams",

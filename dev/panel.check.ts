@@ -37,7 +37,7 @@ const STATUS_ABSENT: WorkerStatus = {
   "problems": [],
   "hostFactsUnavailable": [],
   "bar": {
-    "text": "Profiles: no team file",
+    "text": "Teams: no team file",
     "tone": "neutral",
     "tooltip": "Agent Teams: the check ran, the search listed every directory it could, and it found no team file. Team file: no team file was found",
   },
@@ -126,7 +126,7 @@ const STATUS_HEALTHY: WorkerStatus = {
   "problems": [],
   "hostFactsUnavailable": [],
   "bar": {
-    "text": "Profiles: OK",
+    "text": "Teams: OK",
     "tone": "success",
     "tooltip": "Agent Teams: no problems. Team file: /project/work/team.team.json",
   },
@@ -265,7 +265,7 @@ const STATUS_NO_TEXT: WorkerStatus = {
   "problems": [],
   "hostFactsUnavailable": [],
   "bar": {
-    "text": "Profiles: OK",
+    "text": "Teams: OK",
     "tone": "success",
     "tooltip": "Agent Teams: no problems. Team file: /project/work/team.team.json",
   },
@@ -408,7 +408,7 @@ const STATUS_REFUSED: WorkerStatus = {
   ],
   "hostFactsUnavailable": [],
   "bar": {
-    "text": "Profiles: 2",
+    "text": "Teams: 2",
     "tone": "warning",
     "tooltip": "Agent Teams: 2 problems. Open the Agent Teams panel in the right sidebar. Team file: /project/work/team.team.json, which this version could not read as a team",
   },

@@ -399,7 +399,7 @@ test("every problem the worker reported is on the screen", async () => {
     );
     assert.equal(
       statusForTeam(BROKEN_TEAM).bar.text,
-      "Profiles: 1",
+      "Teams: 1",
       "and the number the bar shows is that same count, not everything the validator had to say",
     );
     assert.ok(
@@ -429,7 +429,7 @@ test("what this host could not answer is listed, and counted as no problem", asy
       drawn(view).some((text) => text.includes("counted as no problem")),
       "and it says so, rather than leaving a person to work out which lines matter",
     );
-    assert.ok(!drawn(view).some((text) => text.startsWith("Profiles: 2")), "the status line keeps its own count");
+    assert.ok(!drawn(view).some((text) => text.startsWith("Teams: 2")), "the status line keeps its own count");
     // The owner's rule for these entries: File & setup alone, each with its reason, never a
     // count. The badge beside the team's name speaks only of what was counted or reported.
     for (const text of drawn(view)) {
