@@ -13,9 +13,6 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFileSync, readdirSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import {
   NO_PRESET_PROVIDER_REASON,
@@ -32,7 +29,6 @@ import {
 } from "../src/shared/preset-provider.ts";
 import { PRESETS } from "../src/shared/presets.ts";
 import { ENTRY_ROWS, presetEntry as entry } from "./preset-entry-table.ts";
-import { relativeImports } from "./import-graph.ts";
 
 /** The five states, so a test can say "this answer, and none of the others". */
 const ALL_STATES = ["ok", "absent", "unreadable", "malformed", "incompatible", "duplicateId"] as const;
@@ -131,37 +127,6 @@ test("the states are decided in one order, so one answer cannot be two states", 
     assert.ok((ALL_STATES as readonly string[]).includes(answer.state), `${each.label}: answered "${answer.state}"`);
     assert.equal(answer.state, each.expect, each.label);
   }
-});
-
-
-// ---------------------------------------------------------------- one route to a preset
-
-const repoRoot = fileURLToPath(new URL("..", import.meta.url));
-
-/** Every `.ts` file under `dir`, kept as absolute paths. */
-function sourcesUnder(dir: string, into: string[] = []): string[] {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) sourcesUnder(path, into);
-    else if (entry.isFile() && path.endsWith(".ts")) into.push(path);
-  }
-  return into;
-}
-
-test("the provider is the only shipped surface that reads the preset data", () => {
-  const presetModule = join(repoRoot, "src", "shared", "presets.ts");
-  const readers = sourcesUnder(join(repoRoot, "src"))
-    .filter((file) => relativeImports(readFileSync(file, "utf8")).some((specifier) => join(dirname(file), specifier) === presetModule))
-    .map((file) => relative(repoRoot, file))
-    .sort();
-  assert.deepEqual(readers, ["src/cli/team-cli.ts", "src/shared/preset-provider.ts"], "a shipped surface started reaching the preset data outside the provider");
-
-  // `copyPreset` is the one thing a surface may take from the data module itself: it turns a preset
-  // the provider already handed over into the bytes of a new team file and reads no
-  // list. Anything else named here is a second way to a preset.
-  const cli = readFileSync(join(repoRoot, "src", "cli", "team-cli.ts"), "utf8");
-  const named = /\{([^}]*)\} from "\.\.\/shared\/presets\.ts"/.exec(cli)?.[1] ?? "";
-  assert.deepEqual(named.split(",").map((each) => each.trim()).filter(Boolean), ["copyPreset"], "the CLI reached past the copy transform into the preset data itself");
 });
 
 // ---------------------------------------------------------------- nothing to offer

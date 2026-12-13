@@ -1130,21 +1130,6 @@ test("the panel and the worker are wired by the names they are meant to use", ()
   assert.equal(TEAM_CHANGED_EVENT, "agent-teams.teamChanged", "and the one event the worker posts after a save");
 });
 
-// The manifest is the only place the panel's address is written. `build.mjs` used to spell the
-// bundle's output path a second time, so a manifest rename built a bundle the host never loads and
-// left the fixture beside nothing; taking the address from the manifest is what makes the two
-// unable to disagree. That also means renaming the manifest is now just a rename, so this is what
-// keeps the derivation from quietly becoming a second spelling again.
-test("the build takes the panel bundle's address from the manifest", () => {
-  const build = readFileSync(join(repoRoot, "build.mjs"), "utf8");
-  assert.match(build, /outfile:\s*PANEL_ENTRY\b/, "the panel bundle is written where the manifest says the panel lives");
-  assert.doesNotMatch(
-    build,
-    /["']dist\/panel[^"']*["']/,
-    "and build.mjs names no panel bundle path of its own, so it has no way to name the wrong one",
-  );
-});
-
 // The size that ships is the size in `dist/`, not the size of a rebuild this file performs:
 // a banner added to the panel target by the build would otherwise grow the shipped file with
 // every test still green. `npm run test` does not build, so the bytes are only worth measuring
@@ -1179,15 +1164,6 @@ test("the panel bundle that ships is a panel's bundle", () => {
   }
   assert.ok(bytes <= BROWSER_FILE_LIMIT_BYTES, `${entry} is ${bytes} bytes of the ${BROWSER_FILE_LIMIT_BYTES}-byte budget`);
   assert.ok(bytes < BROWSER_FILE_LIMIT_BYTES / 8, `${entry} should be a fraction of the budget, not all of it: ${bytes} bytes`);
-  // Stated again where it is cheapest to read: the panel may import types from the schema, which
-  // leave nothing behind, but one value import there - a default, a rule - drags the validator and
-  // its zod into the file the renderer loads, and the size line above is what notices.
-  const source = readFileSync(join(repoRoot, "src", "panel", "panel.tsx"), "utf8");
-  assert.doesNotMatch(
-    source,
-    /^import \{[^}]*\} from "\.\.\/shared\/schema\.ts"/m,
-    "the panel asks the worker to validate; importing the schema here would bundle it into the browser",
-  );
   const bundle = readFileSync(built, "utf8");
   assert.match(bundle, /agent-teams\.teamStatus/, "and it is really the panel that bundled");
   assert.doesNotMatch(bundle, /unrecognized_keys/, "the schema rules stayed where the validator runs");

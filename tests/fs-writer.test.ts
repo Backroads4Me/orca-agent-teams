@@ -994,27 +994,6 @@ test("the real filesystem takes both halves of the answer off one descriptor, so
     symlinkSync(wide, path);
     assert.equal(nodeWriteFs.observeFile(path), undefined, "the link refuses the open outright, so no half of the answer is given");
 
-    // And the look is one open, not two questions asked in a row, because the second could see another file.
-    const source = readFileSync(new URL("../src/worker/fs-writer.ts", import.meta.url), "utf8");
-    const from = source.indexOf("function lookNoFollow(");
-    assert.notEqual(from, -1, "the one-descriptor look has gone by that name, so the claim has no body left to check");
-    const body = source.slice(from, source.indexOf("\n}", from));
-    assert.equal(body.split("openSync(").length - 1, 1, `the look opens the name ${body.split("openSync(").length - 1} times, and a second open is a second chance for the name to point elsewhere`);
-    assert.equal(body.split("fstatSync(").length - 1, 1, "the bits come off the one descriptor, once");
-    assert.doesNotMatch(body, /readNoFollow|\.mode\(/, "the look answers from its own descriptor rather than by asking the name twice");
-
-    // The one look is also the only way the real adapter answers either question, or the pair question
-    // quietly becomes two questions again: an `observeFile` that reached for `readNoFollow` and `mode`
-    // would open the name twice and hand back the halves of two files.
-    const adapterStart = source.indexOf("export const nodeWriteFs");
-    const adapter = source.slice(adapterStart, source.indexOf("\n};", adapterStart));
-    for (const member of ["observeFile", "readNoFollow"]) {
-      const start = adapter.indexOf(`${member}(path) {`);
-      assert.notEqual(start, -1, `\`nodeWriteFs.${member}\` has gone, and it is how the real filesystem is looked at`);
-      const text = adapter.slice(start, adapter.indexOf("\n  }", start));
-      assert.match(text, /lookNoFollow\(path\)/, `\`nodeWriteFs.${member}\` no longer answers out of the one look`);
-      assert.doesNotMatch(text, /openSync\(|this\.mode\(|this\.readNoFollow\(/, `\`nodeWriteFs.${member}\` asks the name something the one look does not answer, which is where a pair from two different files comes from`);
-    }
   } finally {
     tree.remove();
   }

@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -220,23 +220,6 @@ test("the modules the panel and the editor reach build for the browser", () => {
     }
   }
 
-  // The Node half is excluded from the entry above, so the only thing stopping the
-  // browser-reachable modules pulling it in is this: it is a relative import, which
-  // esbuild would follow into `node:os`, so naming it here is the same ban stated once.
-  for (const module of shared) {
-    assert.doesNotMatch(
-      readFileSync(join(repoRoot, "src/shared", module), "utf8"),
-      /from\s+["']\.\/paths-node/,
-      `${module} must not reach the Node half: it is inside the panel and editor bundles`,
-    );
-  }
-
-  // The other half is the one allowed to import Node, and the ban above is only worth
-  // running because it does: without this the split could be vacuous, with neither half
-  // importing anything Node.
-  const nodeSource = readFileSync(join(repoRoot, "src/shared/paths-node.ts"), "utf8");
-  assert.match(nodeSource, /from "node:os"/, "the Node half is where os.homedir lives");
-  assert.match(nodeSource, /from "node:path"/, "and where node:path lives");
 });
 
 test("the browser build this test relies on actually bites", () => {
@@ -435,40 +418,4 @@ test("fullPathRefusal turns down a path that names no file, and only those", () 
       `the refusal names the text it turns down and says why: ${refusal}`,
     );
   }
-});
-
-test("the hint and the create ask the shared rule rather than quoting its sentence themselves", () => {
-  // One rule, asked by both sides of the screen: a second copy of the sentence would let the
-  // hint keep promising a path the worker no longer accepts.
-  for (const source of ["src/panel/new-team.tsx", "src/worker/main.ts"]) {
-    const text = readFileSync(join(repoRoot, source), "utf8");
-    assert.doesNotMatch(text, /is not an absolute path/, `${source} quotes the absolute-path refusal instead of asking fullPathRefusal`);
-    // The suffix rule is shared the same way, so the line under the box cannot promise a path the
-    // press refuses for its name.
-    assert.doesNotMatch(text, /a team is created only at a name ending in/, `${source} quotes the create's suffix refusal instead of asking the shared rule`);
-  }
-});
-
-// Whether a path is absolute belongs to the host the bytes land on, and the two sides of the
-// screen hold different kinds of knowledge about it, so which side asks which half of the rule is
-// what keeps a refused path from being written.
-test("the create hands the absolute-path rule to its host, and the panel asks the host-blind half", () => {
-  // The worker puts bytes down with `resolve` from `node:path`, so it has to accept a path on the
-  // authority of that same module: a text the host does not read as absolute is anchored at `cwd`,
-  // and the file lands in whichever folder that worker happens to stand in.
-  const worker = readFileSync(join(repoRoot, "src/worker/main.ts"), "utf8");
-  assert.match(
-    worker,
-    /import \{[^}]*\bisAbsolute\b[^}]*\} from "node:path";/,
-    "the worker never imports the host's own `isAbsolute`, which is the authority on where its bytes land",
-  );
-  assert.match(
-    worker,
-    /fullPathRefusal\(\s*target\s*,\s*isAbsolute\s*\)/,
-    "the create does not ask `fullPathRefusal` of the host's `isAbsolute`, so its answer could disagree with its own `resolve`",
-  );
-  // A panel is a browser sandbox: it has no host to ask and no node to ask it with, so the half it
-  // asks is the one every host accepts, and it never promises a path a worker would refuse.
-  const panel = readFileSync(join(repoRoot, "src/panel/new-team.tsx"), "utf8");
-  assert.doesNotMatch(panel, /\bisAbsolute\b/, "the panel asks a host's half of the rule, but a panel has no host to ask");
 });

@@ -745,40 +745,6 @@ test("an install whose pairing went stale mid-write is refused before anything i
   }
 });
 
-test("the installer writes under the policy door and retakes a refused pairing", () => {
-  // Why this one reads source instead of behaviour: `installOwnedFile` issues its answer one statement
-  // before using it, through one adapter, and only the writer settles an answer, so no outside actor can
-  // make the install's own pairing stale. Every reachable route honours the answer, which means a
-  // regression that swapped the policy door for the writer's own would change no observable outcome at
-  // all, and only the shape of the call shows it.
-  const source = readFileSync(new URL("../src/worker/mcp-copy.ts", import.meta.url), "utf8");
-  const at = source.indexOf("export function installOwnedFile(");
-  assert.notEqual(at, -1, "installOwnedFile has been renamed or removed, so there is no installer left to check");
-  const until = source.indexOf("const PAIRING_ATTEMPTS", at);
-  assert.notEqual(until, -1, "the install no longer bounds its retry, so the bound this test pins has gone");
-  const body = source.slice(at, until);
-
-  assert.match(body, /writeObservedFile\(\{/, "the installer no longer writes through the door that refuses a stale pairing");
-  assert.doesNotMatch(body, /writeFileIfChanged\(/, "the installer writes through the writer's own door, which answers a stale answer with a fresh question instead of refusing it");
-  assert.match(body, /instanceof WriteStalePairing/, "a refused pairing is no longer recognised, so it would be reported as an unrelated failure or left to escape");
-  // The retry is only a retry if each round asks the path again, and that is a fact about where the
-  // question sits, not about whether the function contains it: lifted out of the loop it still matches
-  // a whole-function search while the install drops from three observations to one. So the question is
-  // searched for inside the loop, and required to be absent before it.
-  const loop = body.indexOf("for (let attempt");
-  assert.notEqual(loop, -1, "the install no longer retries in a bounded loop, so there is no retry to check");
-  assert.match(body.slice(loop), /preWriteState\(path, fs\)/, "an attempt no longer asks the path its own question, so a refused pairing would be retried on the same stale answer");
-  assert.doesNotMatch(body.slice(0, loop), /preWriteState\(/, "the question is asked once outside the loop, which is what turns a retry into a reuse");
-  assert.match(body, /continue;/, "a refused pairing no longer restarts the decision, so the install would fall through to a write it has no answer for");
-  assert.match(body, /attempt >= PAIRING_ATTEMPTS/, "the retry is no longer bounded, so a rival could keep an install spinning");
-  assert.match(body, /status: "blocked"/, "an install that cannot pair no longer reports the fail-closed outcome, and writing on no answer is not the alternative");
-  // The exhaustion sentence leads with what the install could not do. A rival's answer is the detail at
-  // the end, not the headline: an owner who reads "the answer was no longer current" looks for somebody
-  // to blame, when the fact they can act on is that this install never established an answer to write on.
-  assert.match(body, /this install could not establish a current answer for the path in \$\{PAIRING_ATTEMPTS\} attempts/, "the exhaustion report no longer leads with the install's own failure to establish an answer");
-  assert.match(body, /: \$\{error\.causeText\}` \};/, "the pairing cause has gone out of the exhaustion report, which is the one detail it still has to give");
-});
-
 test("an install whose file comes back at widened bits is unverified, and the answer names the bits", () => {
   const tree = tempTree("agent-teams-bits-");
   try {

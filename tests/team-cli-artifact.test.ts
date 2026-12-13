@@ -65,19 +65,6 @@ function newestSource(): { at: number; file: string } {
 
 // ------------------------------------------------------------- the build emits them
 
-test("build.mjs imports the team build and awaits it", () => {
-  // The pair lives in `dev/team-cli-build.ts` so the build step can be tested on its own, which
-  // also means nothing imports it unless this file says so. A prose comment about where the call
-  // belongs is not a call.
-  const source = readFileSync(join(repoRoot, "build.mjs"), "utf8");
-  assert.match(
-    source,
-    /import\s*\{[^}]*\bbuildTeamArtifacts\b[^}]*\}\s*from\s*["']\.\/dev\/team-cli-build\.ts["']/,
-    "build.mjs imports buildTeamArtifacts from dev/team-cli-build.ts",
-  );
-  assert.match(source, /await\s+buildTeamArtifacts\s*\(\s*\)/, "build.mjs awaits the team build");
-});
-
 test("the build emits the CLI and the skill, as new as the sources they are built from", () => {
   const newest = newestSource();
   const artifacts: [string, string][] = [

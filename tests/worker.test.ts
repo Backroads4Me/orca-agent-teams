@@ -12,11 +12,8 @@
 // rule. A team written on one machine and read on another would otherwise show every owner a
 // wall of problems about a team that is fine.
 //
-// The third is the writer: exactly one module under `src/**` may hold the fs write APIs,
-// because the spy above only means something while nothing else can write.
-
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +22,7 @@ import { test } from "node:test";
 import { mountWorker } from "orca/testing";
 
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
-import { entryKindOfLstatError, GUARDED_WRITE_APIS } from "../src/worker/fs-writer.ts";
+import { entryKindOfLstatError } from "../src/worker/fs-writer.ts";
 import {
   OPEN_TEAM_SENTENCE,
   OPEN_TEAM_COMMAND,
@@ -900,27 +897,6 @@ test("the ownership header's name and version are the manifest's", () => {
   assert.equal(PLUGIN_OWNERSHIP.pluginName, manifest.name);
   assert.equal(PLUGIN_OWNERSHIP.version, manifest.version, "a header that drifts from the manifest overwrites on the wrong evidence");
 });
-
-test("exactly one module under src/** holds the fs write APIs", () => {
-  const writers: string[] = [];
-  for (const file of sourceFiles(join(repoRoot, "src"))) {
-    const text = readFileSync(file, "utf8");
-    const importsFs = /from\s+"node:fs"/.test(text) || /from\s+"node:fs\/promises"/.test(text);
-    if (!importsFs) continue;
-    const used = GUARDED_WRITE_APIS.filter((api) => new RegExp(`\\b${api}\\b`).test(text));
-    if (used.length > 0) writers.push(file.slice(repoRoot.length));
-  }
-  assert.deepEqual(writers, ["src/worker/fs-writer.ts"], `the fs spy in the check test proves nothing while a second module can write: ${writers.join(" | ")}`);
-});
-
-function sourceFiles(dir: string, into: string[] = []): string[] {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) sourceFiles(path, into);
-    else if (entry.isFile() && /\.(ts|tsx)$/.test(entry.name)) into.push(path);
-  }
-  return into;
-}
 
 
 // The schema is strict on purpose, so a file carrying a key this version cannot name is

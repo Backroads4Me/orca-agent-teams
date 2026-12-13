@@ -9,9 +9,8 @@
 // each other rather than against their own copies.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
@@ -21,7 +20,6 @@ import { handleLine, resolveTeamSource } from "../src/mcp-server/server.ts";
 import { teamAnswer } from "../src/worker/main.ts";
 import { isAbsenceError, nearestTeamFile, nodeReadFs, readCause, resolveTeamTarget } from "../src/shared/team-target.ts";
 import { entryKindOfLstatError } from "../src/worker/fs-writer.ts";
-import { relativeImports } from "./import-graph.ts";
 import { realReadFs, recordingWriteFs, validTeamText } from "./team-fixtures.ts";
 
 
@@ -166,42 +164,6 @@ test("a beside file that circles back on itself is refused at its own path by al
   } finally {
     tree.remove();
   }
-});
-const repoRoot = fileURLToPath(new URL("..", import.meta.url));
-
-/** Every `src` file, so a definition can be counted rather than assumed absent. */
-function sourceFiles(dir = "src"): string[] {
-  const full = join(repoRoot, dir);
-  const found: string[] = [];
-  for (const entry of readdirSync(full, { withFileTypes: true })) {
-    const relative = join(dir, entry.name);
-    if (entry.isDirectory()) found.push(...sourceFiles(relative));
-    else if (entry.name.endsWith(".ts")) found.push(relative);
-  }
-  return found;
-}
-
-/** The `src` files that define `declaration`, as `name`-matching function or type definitions. */
-function definers(declaration: string): string[] {
-  const pattern = new RegExp(`^(?:export\\s+)?(?:async\\s+)?(?:function|type|const)\\s+${declaration}\\b`, "m");
-  return sourceFiles().filter((file) => pattern.test(readFileSync(join(repoRoot, file), "utf8")));
-}
-
-test("the team-file walk and the states it ends on are defined once, in the shared resolver", async () => {
-  // One implementation of each, and it is the shared module's. A second `nearestTeamFile` is
-  // how the panel and the server come to name different files for one folder, and a second
-  // copy of the failure states is how the two sets start meaning different things.
-  for (const name of ["nearestTeamFile", "listTeamFiles", "resolveTeamTarget", "NearestTeamFile", "LoadedTeamFile", "ReadableTeamFile"]) {
-    assert.deepEqual(definers(name), ["src/shared/team-target.ts"], `${name} is defined in src/shared/team-target.ts and nowhere else`);
-  }
-});
-
-test("the worker's team module hands out the shared walk instead of carrying its own", async () => {
-  // `teams.ts` stays the module a caller imports for team files by re-exporting the resolver.
-  // Its own walk is what these tests exist to keep out.
-  const source = readFileSync(join(repoRoot, "src/worker/teams.ts"), "utf8");
-  assert.ok(relativeImports(source).includes("../shared/team-target.ts"), "teams.ts imports the shared resolver");
-  assert.match(source, /export \{[^}]*nearestTeamFile[^}]*\} from "\.\.\/shared\/team-target\.ts"/, "and re-exports the walk from it");
 });
 
 

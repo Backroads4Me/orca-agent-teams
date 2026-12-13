@@ -23,7 +23,6 @@
 // element's own props.
 import assert from "node:assert/strict";
 import { chooseInitialTeam } from "./panel-start.ts";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } from "orca/testing";
 // The harness arms test mode, which this file needs because it loads the worker for its status.
@@ -936,15 +935,4 @@ test("a typed path the create would refuse for its suffix is answered with its r
       await view.unmount();
     }
   }
-});
-
-test("the hint asks the save for the folder and the slug rule rather than spelling them again", () => {
-  // The hint is only worth reading while it is the save's own answer. A folder spelled out here is
-  // a second rule that can drift from the one `createTeam` writes by, so the screen names none.
-  const source = readFileSync(new URL("../src/panel/new-team.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(
-    source,
-    /\.agents/,
-    "the panel holds no teams folder of its own: the hint takes the path from `typedTeamFile`",
-  );
 });

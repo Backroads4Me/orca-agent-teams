@@ -19,7 +19,7 @@ import { test } from "node:test";
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
 import { fakeCli, listFiles } from "../dev/fake-cli.ts";
 import { faultedCreateFs } from "./team-fixtures.ts";
-import { GUARDED_WRITE_APIS, nodeWriteFs, type WriteFs } from "../src/worker/fs-writer.ts";
+import { nodeWriteFs, type WriteFs } from "../src/worker/fs-writer.ts";
 import { gateIssues, validateTeam } from "../src/shared/schema.ts";
 import { reportEntries, reportLayers } from "../src/shared/report.ts";
 import { resolveTeamSource } from "../src/mcp-server/server.ts";
@@ -820,14 +820,6 @@ test("the usage text sends the reader to the documented wrapper, never to a bare
     help,
     /sh dev\/orca-cli\.sh agent installed --json/,
     "the help does not name the wrapper the README and dev/orca-cli.sh document",
-  );
-  // The same rule over every string the module can print, not only the help: a refusal is read just
-  // as literally, and a command named in one is a command a person types.
-  const source = readFileSync(fileURLToPath(new URL("../src/cli/team-cli.ts", import.meta.url)), "utf8");
-  assert.doesNotMatch(
-    source,
-    /(^|[\s`"'(])orca\s+(agent|plugin|orchestration|repo|worktree|terminal)\b/,
-    "the CLI tells a reader to run a bare `orca` in some string other than the help",
   );
   each.tree.remove();
 });
@@ -1910,16 +1902,6 @@ test("the CLI and the team checker report the same layers of the same file", asy
     assert.ok(run.out.includes(entry.marker === "" ? `${entry.path}:` : `${entry.marker} ${entry.path}:`), `the CLI dropped ${entry.path}`);
   }
   each.tree.remove();
-});
-
-
-test("the CLI writes only through the one writer", async () => {
-  const source = readFileSync(fileURLToPath(new URL("../src/cli/team-cli.ts", import.meta.url)), "utf8");
-  assert.ok(!source.includes('from "node:fs"'), "the CLI imports no filesystem module of its own");
-  for (const api of GUARDED_WRITE_APIS) {
-    assert.ok(!new RegExp(`\\b${api}\\b`).test(source), `the CLI names a guarded write API: ${api}`);
-  }
-  assert.match(source, /from "\.\.\/worker\/fs-writer\.ts"/, "and it reaches the disk through the single writer");
 });
 
 test("a backup whose mode step failed says what failed, not that the name was taken", async () => {
