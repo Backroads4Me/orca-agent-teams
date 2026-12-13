@@ -26,9 +26,9 @@ hand. The plugin adds four things to Orca:
   and to edit teams. `team-cli.mjs` is the command-line tool that those skills
   use.
 
-The plugin installs the skills and the MCP server for a lead bot, then hands
-the owner the `orca-ide bot tools add` command that registers the tool. The
-plugin never runs that command itself.
+Installing a team on a lead bot writes the skills, the team file and the
+lead's instructions into the bot's folder, registers the MCP server as the
+bot's tool, and then confirms that the bot's tool points at that team.
 
 ## Building and checking
 
