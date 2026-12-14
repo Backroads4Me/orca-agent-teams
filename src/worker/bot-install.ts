@@ -34,6 +34,7 @@ export type BotInstallDeps = {
   readFs: ReadFs;
   skillBytes(name: string): Uint8Array;
   run?: (command: string, args: readonly string[]) => Promise<CliResult>;
+  timeoutMs?: (defaultMs: number) => number;
 };
 
 type Plan = {
@@ -53,6 +54,8 @@ type Plan = {
 
 const TOOL_NAME = "agent-teams";
 const COMMAND_TIMEOUT_MS = 15_000;
+/** Under the panel's 120-second request ceiling: `bot list` also asks every paired server for its bots. */
+const BOT_LIST_TIMEOUT_MS = 100_000;
 
 function failureText(result: CliResult): string {
   if (result.exit === null) return noExitText(result);
@@ -80,12 +83,12 @@ async function toolDetail(deps: BotListDeps, bot: string): Promise<string | unde
 }
 
 /** What asking Orca for its bots needs: the environment, and the stand-in runner a test brings. */
-export type BotListDeps = Pick<BotInstallDeps, "env" | "run">;
+export type BotListDeps = Pick<BotInstallDeps, "env" | "run" | "timeoutMs">;
 
-async function run(deps: BotListDeps, args: readonly string[]): Promise<CliResult> {
+async function run(deps: BotListDeps, args: readonly string[], timeoutMs = COMMAND_TIMEOUT_MS): Promise<CliResult> {
   const command = resolveOrcaCli(deps.env);
   return deps.run === undefined
-    ? runCliAsync(command, args, { env: deps.env, timeoutMs: COMMAND_TIMEOUT_MS })
+    ? runCliAsync(command, args, { env: deps.env, timeoutMs: deps.timeoutMs?.(timeoutMs) ?? timeoutMs })
     : deps.run(command, args);
 }
 
@@ -99,7 +102,7 @@ export async function listBots(deps: BotListDeps): Promise<BotChoices> {
   const listArgs = ["bot", "list", "--json"];
   let result: CliResult;
   try {
-    result = await run(deps, listArgs);
+    result = await run(deps, listArgs, BOT_LIST_TIMEOUT_MS);
   } catch (error) {
     return { state: "failed", reason: error instanceof Error ? error.message : String(error) };
   }

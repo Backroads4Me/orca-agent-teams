@@ -879,11 +879,7 @@ test("the Team tab draws its one Install button above the form and its two group
   const view = await openPanel(requests);
   try {
     assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
-    // The owner's live check could not find a way to save, so Save is the first thing the screen
-    // The owner's live check could not find a way to save, so Install is the first thing the screen
-    // draws, and it is the only control on the screen that writes: a person never compares a Save
-    // against an Install to work out which one means the file. The two groups then follow, each
-    // headed by whose fields the ones under it are, and each control named for what it holds.
+    // Both write actions stand above the form and the two groups follow in file order.
     drawnRun(view, [
       "Install to bot",
       "heading:Team", "Name", "Description",
@@ -891,7 +887,7 @@ test("the Team tab draws its one Install button above the form and its two group
     ]);
     const writers = view.findAll({ type: "Button" }).filter((button) => String(button.text).startsWith("Install"));
     assert.equal(writers.length, 1, "the screen draws one Install button, which is the whole of the decision to make");
-    assert.equal(view.find({ type: "Button", text: /^Save/ }), null, "and no separate Save is left for a person to look for");
+    assert.ok(view.find({ type: "Button", text: "Save" }) !== null, "Save is available separately");
   } finally {
     await view.unmount();
   }

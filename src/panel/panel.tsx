@@ -3,11 +3,8 @@
 //
 // The panel holds no copy of the team. Every fact on screen came from a worker request, and
 // where nothing has answered the screen says so, rather than claiming a state nobody established.
-// The only change it can make is one press of Install answered by Confirm. The press asks the
-// worker what would change and writes nothing; Confirm sends the draft back to the worker as one
-// document, which revalidates and writes, and those same bytes then go to the lead's bot. A panel
-// kept its own editable team would be a second copy of a file that is shared through git,
-// and the two would disagree (brief 251-255, design part 4).
+// Save sends the draft to the worker as one document, which revalidates and writes it. Install
+// asks what would change; Confirm saves any draft changes before installing those bytes on the bot.
 //
 // The editable fields keep the same rule. The document the worker handed over is the source of
 // every value, and the panel keeps one draft beside it: that document parsed, tied to the hash
@@ -183,6 +180,8 @@ const agentChoices = atom<AgentChoices | null>(null);
  * it is until an answer arrives, and an answer of `failed` says why in the worker's own reason.
  */
 const botChoices = atom<BotChoices | null>(null);
+const botChoicesLoading = atom(false);
+let botChoicesVersion = 0;
 /**
  * The field paths whose picker stands on "Other…", which is when the typed box below it is
  * drawn. Memory scope, like the tab and the picked member: which box somebody opened belongs
@@ -334,6 +333,7 @@ async function ask<T>(name: string, run: () => Promise<T>, put: (value: T) => vo
 }
 
 const options = () => (signal === undefined ? undefined : { signal });
+const botOptionsTimeout = () => ({ ...options(), timeoutMs: 120_000 });
 
 /**
  * The aim as a request carries it: a `target` field on the input, absent rather than empty when
@@ -520,6 +520,22 @@ async function load(): Promise<void> {
   set(droppedEdits, []);
   set(botInstall, null);
   set(busy, true);
+  const version = ++botChoicesVersion;
+  set(botChoices, null);
+  set(botChoicesLoading, true);
+  void (async () => {
+    try {
+      const answer = await plugin.request(BOT_CHOICES_REQUEST, undefined, botOptionsTimeout());
+      if (version === botChoicesVersion) set(botChoices, answer);
+    } catch (error) {
+      if (version === botChoicesVersion) {
+        const reason = error instanceof Error ? error.message : String(error);
+        set(botChoices, { state: "failed", reason });
+      }
+    } finally {
+      if (version === botChoicesVersion) set(botChoicesLoading, false);
+    }
+  })();
   try {
     await Promise.all([
       ask(STATUS_REQUEST, () => plugin.request(STATUS_REQUEST, aimed, options()), (next) => set(status, next)),
@@ -532,16 +548,8 @@ async function load(): Promise<void> {
       // The agent, model and effort pickers draw from the worker's last host gather; the panel
       // asks the host through no door but this one.
       ask(AGENT_CHOICES_REQUEST, () => plugin.request(AGENT_CHOICES_REQUEST, undefined, options()), (next) => set(agentChoices, next)),
-      // The Bot picker draws from the worker's reading of the owner's bot list, which the panel
-      // reaches through no door but this one, so a Reload re-reads the listing with the file.
-      ask(BOT_CHOICES_REQUEST, () => plugin.request(BOT_CHOICES_REQUEST, undefined, options()), (next) => set(botChoices, next)),
     ]);
-    // With the file in hand, the panel asks its own read-only question about it. It waits for the
-    // answers above because the bytes the document hands over are the bytes the question is about.
-    await askBotHoldsTeam();
   } finally {
-    // Every request has come back by now, answered or not, which is what lets the body tell
-    // "still waiting" apart from "asked and got nothing".
     set(asked, true);
     // The card draws one box and no line of its own about the path, so the file the screen is
     // reading names itself in that box. Only an empty box is filled: text a person is working on is
@@ -560,6 +568,7 @@ async function load(): Promise<void> {
     }
     set(busy, false);
   }
+  void askBotHoldsTeam();
 }
 
 /**
@@ -653,7 +662,7 @@ async function askBotInstall(input: BotInstallInput): Promise<BotInstallAnswer |
   set(busy, true);
   let answer: BotInstallAnswer | undefined;
   try {
-    answer = await ask(BOT_INSTALL_REQUEST, () => plugin.request(BOT_INSTALL_REQUEST, input, options()), (next) => set(botInstall, next));
+    answer = await ask(BOT_INSTALL_REQUEST, () => plugin.request(BOT_INSTALL_REQUEST, input, botOptionsTimeout()), (next) => set(botInstall, next));
   } finally {
     set(busy, false);
   }
@@ -675,6 +684,7 @@ async function askBotInstall(input: BotInstallInput): Promise<BotInstallAnswer |
  */
 async function askBotHoldsTeam(): Promise<void> {
   set(botHoldsTeam, null);
+  const version = botChoicesVersion;
   const opened = read(document);
   const held = read(draft);
   if (opened === null || opened.state !== "document" || held === null) return;
@@ -685,11 +695,11 @@ async function askBotHoldsTeam(): Promise<void> {
   const botFolder = selectedBotFolder(chosenBot());
   let answer: BotInstallAnswer | undefined;
   try {
-    answer = await plugin.request(BOT_INSTALL_REQUEST, { action: "confirm", target, ...(botFolder === undefined ? {} : { botFolder }) }, options());
+    answer = await plugin.request(BOT_INSTALL_REQUEST, { action: "confirm", target, ...(botFolder === undefined ? {} : { botFolder }) }, botOptionsTimeout());
   } catch {
     return;
   }
-  if (answer === undefined || answer.state !== "confirm" || !nothingWouldChange(answer)) return;
+  if (version !== botChoicesVersion || answer === undefined || answer.state !== "confirm" || !nothingWouldChange(answer)) return;
   // The bytes are named at the answer, so an answer that arrives after the screen moved on to
   // another file describes a file nobody is looking at and is read as no answer at all.
   set(botHoldsTeam, { against, bot: answer.bot, botName: answer.botName });
@@ -782,6 +792,9 @@ async function confirmInstall(): Promise<void> {
 // ---------------------------------------------------------------------------
 
 export function setup(ctx: PanelContext): () => void {
+  botChoicesVersion += 1;
+  set(botChoices, null);
+  set(botChoicesLoading, false);
   signal = ctx.signal;
   // A run starts with no edits and ends with no edits, so the panel that opens next is never
   // the panel that was closed still holding what somebody typed into it.
@@ -827,7 +840,10 @@ export function setup(ctx: PanelContext): () => void {
     else void load();
   }));
   void refreshStartFiles();
-  return () => set(draft, null);
+  return () => {
+    botChoicesVersion += 1;
+    set(draft, null);
+  };
 }
 
 export default function Panel(): OrcaNode {
@@ -925,8 +941,7 @@ function statusBadge(): OrcaNode {
  *
  * The path is not here. It is the file's own address rather than anything about the team, and the
  * top of the panel is the most valuable space on it, so the path sits in File & setup instead.
- * Install is the only solid button on the screen, and it sits with its own confirm inside the
- * Install to bot card on the Team tab; every button here is an outline or an icon.
+ * Save carries the fill when the draft has changes; otherwise Install or its confirm carries it.
  */
 function headerCard(): OrcaNode {
   const answer = read(detail);
@@ -939,6 +954,13 @@ function headerCard(): OrcaNode {
         {statusBadge()}
       </Row>
       <Row gap="sm" align="center" wrap>
+        <Button
+          {...(changes.length > 0 ? PRIMARY_BUTTON : SECONDARY_BUTTON)}
+          disabled={changes.length === 0 || read(busy) || saving}
+          onPress={() => void saveDraft()}
+        >
+          Save
+        </Button>
         {/* Discard puts every field back to what the file says, and takes the lines about presses
             down with them. It has nothing to do, and is disabled, while the draft holds no change
             and no press is being complained about. */}
@@ -968,15 +990,12 @@ function headerCard(): OrcaNode {
         <IconButton {...SECONDARY_BUTTON} icon="folder" label="File & setup" disabled={read(busy)} onPress={() => set(tab, TAB_FILE)} />
       </Row>
       {read(reloadMessage) === "" ? null : <Text muted>{read(reloadMessage)}</Text>}
-      {/* The one press that writes, drawn with the header so it stands above the form on every tab:
-          finding the way to save the team was the complaint this button answers, and a person who
-          edits a member on the Members tab must not have to hunt for the press that keeps the edit. */}
       <BotInstallCard />
     </Box>
   );
 }
 
-/** What the last confirmed install put on the team file, in the owner's words, until the next edit. */
+/** What the last save put on the team file, in the owner's words, until the next edit. */
 function saveCallout(): OrcaNode {
   const result = read(saveResult);
   if (result === null) return null;
@@ -2145,6 +2164,7 @@ function choiceControl(field: TeamField, doc: Record<string, unknown>, spec: Cho
 function gatherNote(field: TeamField): OrcaNode {
   if (field.choice === "bot") {
     const listed = read(botChoices);
+    if (read(botChoicesLoading)) return <Text muted>Reading the bot list...</Text>;
     if (listed === null || listed.state !== "failed") return null;
     return (
       <Text muted>
@@ -2340,15 +2360,15 @@ function nothingWouldChange(answer: { files: readonly BotInstallFile[]; register
 /**
  * Whether the header's Install press carries the fill.
  *
- * The panel draws one filled button at a time, and it is the write the person is being asked to
- * make: the confirm's Confirm while the confirm stands, and the Install itself while the screen
- * reads a team. On the screen that says there is no team file at all, the press that puts a first
- * team down takes the fill instead, because there the header's press has no file to save and two
+ * The panel draws one filled button at a time: Save for a changed draft, Confirm for an unchanged
+ * draft with a confirm standing, or Install otherwise. On the screen with no team file, the press
+ * that puts a first team down takes the fill instead, because there the header's press has no file to save and two
  * filled buttons would otherwise sit side by side. Every other press is outlined, so it reads as a
  * button without competing with the one: the section that starts a team repeats what the empty
  * state's press asks for, and a repeated ask never takes the fill.
  */
 function installHoldsTheFill(): boolean {
+  if (changesForDraft().length > 0) return false;
   if (read(botInstall)?.state === "confirm") return false;
   return read(detail)?.state !== "none";
 }
@@ -2409,7 +2429,7 @@ function BotInstallCard(): OrcaNode {
   const chosen = chosenBot() !== "";
   const settled = botHoldsTheseBytes();
   const spent = answer?.state === "installed";
-  if (spent || (settled !== null && answer === null)) {
+  if (!read(botChoicesLoading) && (spent || (settled !== null && answer === null))) {
     const name = spent ? botWords(answer.bot) : settled;
     return <Text>{clip(`Installed on ${name}.`)}</Text>;
   }
@@ -2430,12 +2450,12 @@ function BotInstallCard(): OrcaNode {
         <Row gap="sm" align="center" wrap>
           <Button
             {...(installHoldsTheFill() ? PRIMARY_BUTTON : SECONDARY_BUTTON)}
-            disabled={waiting || confirming || !hasDocument || !chosen || spent || settled !== null || blockers.length > 0}
+            disabled={waiting || read(botChoicesLoading) || confirming || !hasDocument || !chosen || spent || settled !== null || blockers.length > 0}
             onPress={() => void requestInstall()}
           >
             Install to bot
           </Button>
-          {hasDocument && !chosen ? <Text muted>Choose a bot to install</Text> : blockers.length > 0 ? <Text muted>Fix the line below to install</Text> : null}
+          {read(botChoicesLoading) ? <Text muted>Waiting for the bot list to install</Text> : hasDocument && !chosen ? <Text muted>Choose a bot to install</Text> : blockers.length > 0 ? <Text muted>Fix the line below to install</Text> : null}
         </Row>
         {answer === null ? null : answer.state === "confirm" ? (
           <Stack gap="xs">
@@ -2462,7 +2482,7 @@ function BotInstallCard(): OrcaNode {
               <Text muted>{clip(`This replaces the team currently installed on ${confirmBotWords(answer)}.`)}</Text>
             ) : null}
             <Row gap="sm" align="center" wrap>
-              <Button {...PRIMARY_BUTTON} disabled={waiting} onPress={() => void confirmInstall()}>
+              <Button {...(changesForDraft().length > 0 ? SECONDARY_BUTTON : PRIMARY_BUTTON)} disabled={waiting || read(botChoicesLoading)} onPress={() => void confirmInstall()}>
                 Confirm
               </Button>
               <Button {...SECONDARY_BUTTON} icon="close" disabled={waiting} onPress={() => set(botInstall, null)}>

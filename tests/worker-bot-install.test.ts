@@ -24,6 +24,7 @@ import { fileHash } from "../src/worker/save-team.ts";
 import { nodeReadFs } from "../src/shared/team-target.ts";
 import { mockOrca } from "./worker-host.ts";
 import { validTeamText } from "./team-fixtures.ts";
+import { listBots } from "../src/worker/bot-install.ts";
 
 // The lead bot as Orca knows it: a name an owner typed, an id `orca-ide bot list`
 // reports, and a folder whose spelling follows neither. `bot list` carries no folder
@@ -32,6 +33,25 @@ const BOT_ID = "6f9d2a34-1c7b-4a1e-9b52-0d4c8e7a3f11";
 const BOT_NAME = "My Lead";
 const BOT_FOLDER = "my-lead";
 const OTHER_ID = "b7c1e5d0-2a4f-4c6b-8d3e-9f0a1b2c3d4e";
+
+test("bot listing allows a slower command than the ordinary host timeout", async () => {
+  const cli = fakeCli();
+  const defaults: number[] = [];
+  cli.responder("orca-ide", `sleep 0.3\nprintf '%s' '{"ok":true,"result":{"bots":[]}}'`);
+  try {
+    const answer = await listBots({
+      env: { ...cli.env, ORCA_CLI_COMMAND: join(cli.dir, "orca-ide") },
+      timeoutMs: (ms) => {
+        defaults.push(ms);
+        return ms / 100;
+      },
+    });
+    assert.deepEqual(defaults, [100_000]);
+    assert.deepEqual(answer, { state: "ready", bots: [] });
+  } finally {
+    cli.dispose();
+  }
+});
 
 /** One `orca-ide bot list --json` record: `.result.bots[]`, with no folder field. */
 function listedBot(id: string, name: string) {

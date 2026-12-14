@@ -17,6 +17,7 @@
 //
 // The worker answers through `mockHost`; no test here runs `orca-ide`, `pi`, `agy` or `claude`.
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { chooseInitialTeam } from "./panel-start.ts";
 import { test } from "node:test";
 import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } from "orca/testing";
@@ -238,6 +239,26 @@ test("the model picker lists the agent's models beside Agent default and Otherâ€
     await choose(view, "Model", "local-model-two");
     await pressInstall(view);
     assert.equal(memberAt(saved[0]?.doc, 0)["model"], "local-model-two", "a chosen model is the saved value");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("Save writes a changed member model without installing", async () => {
+  const { view, saved } = await openPanel(fileText([VERIFIER]));
+  try {
+    assert.equal(view.find({ type: "Button", text: "Save" })?.disabled, true);
+    await chooseMember(view, "Verifier");
+    await choose(view, "Model", "local-model-two");
+    const save = view.find({ type: "Button", text: "Save" });
+    assert.equal(save?.disabled, false);
+    assert.equal(save?.props["variant"], "solid");
+    assert.equal(view.find({ type: "Button", text: "Install to bot" })?.props["variant"], "outline");
+    await view.press({ type: "Button", text: "Save" });
+    await view.settled();
+    assert.equal(memberAt(saved[0]?.doc, 0)["model"], "local-model-two");
+    assert.ok(JSON.stringify(view.tree()).includes("Saved to delivery.team.json"));
+    assert.equal(view.find({ type: "Button", text: "Save" })?.disabled, true);
   } finally {
     await view.unmount();
   }
@@ -592,6 +613,60 @@ test("Reload asks Orca for its bots again, the way it asks for the other lists",
     await view.settled();
     assert.ok(asked >= 2, `a Reload asked the worker for the bot list again (asked ${String(asked)} times)`);
   } finally {
+    await view.unmount();
+  }
+});
+
+test("a pending bot list leaves editing, Save and Reload available and ignores older answers", async () => {
+  const pending: Array<(answer: BotChoices) => void> = [];
+  const actions: Promise<void>[] = [];
+  const until = async (ready: () => boolean): Promise<void> => {
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      if (ready()) return;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.fail("the panel did not reach the expected state");
+  };
+  const { requests, saved } = panelRequests(fileText([VERIFIER], LISTED_LEAD));
+  const view = await mount(panel, {
+    persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: FILE_A } },
+    host: mockHost({
+      requests: {
+        ...requests,
+        [BOT_CHOICES_REQUEST]: () => new Promise<BotChoices>((resolve) => pending.push(resolve)),
+      },
+    }),
+  });
+  try {
+    await view.settled();
+    await view.type({ type: "Input", label: "Team file" }, FILE_A, { replace: true });
+    actions.push(view.press({ type: "Button", text: "Open" }));
+    await until(() => pending.length === 1 && view.find({ type: "Button", text: "Reload" })?.disabled === false);
+    assert.equal(pending.length, 1);
+    assert.ok(JSON.stringify(view.tree()).includes("Reading the bot list"));
+    assert.ok(JSON.stringify(view.tree()).includes("Waiting for the bot list to install"));
+    assert.equal(view.find({ type: "Button", text: "Install to bot" })?.disabled, true);
+    actions.push(view.select({ type: "Tabs" }, "members"));
+    await until(() => view.find({ type: "Select", label: "Model" }) !== null);
+    actions.push(view.select({ type: "Select", label: "Model" }, "local-model-two"));
+    await until(() => view.find({ type: "Button", text: "Save" })?.disabled === false);
+    assert.equal(view.find({ type: "Button", text: "Save" })?.disabled, false);
+    assert.equal(view.find({ type: "Button", text: "Reload" })?.disabled, false);
+    actions.push(view.press({ type: "Button", text: "Save" }));
+    await until(() => saved.length === 1 && view.find({ type: "Button", text: "Reload" })?.disabled === false);
+    assert.equal(memberAt(saved[0]?.doc, 0)["model"], "local-model-two");
+    actions.push(view.press({ type: "Button", text: "Reload" }));
+    await until(() => pending.length === 2);
+    assert.equal(pending.length, 2);
+    pending[1]?.(ownerBots());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    pending[0]?.({ state: "failed", reason: "outdated failure" });
+    await Promise.all(actions);
+    await showTab(view, "team");
+    assert.ok(view.find({ type: "Select", label: "Bot" }) !== null);
+    assert.ok(!JSON.stringify(view.tree()).includes("outdated failure"));
+  } finally {
+    for (const resolve of pending) resolve(ownerBots());
     await view.unmount();
   }
 });
