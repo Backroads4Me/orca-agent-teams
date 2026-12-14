@@ -16,7 +16,6 @@ import { DISPATCH_SKILL_DEFAULT } from "../shared/defaults.ts";
 import type { ReadableTeamFile } from "./teams.ts";
 import {
   equalBytes,
-  observedBytes,
   preWriteState,
   writeObservedFile,
   type PreWriteState,
@@ -138,16 +137,12 @@ function botRecords(value: unknown): Array<{ id: string; name: string }> | undef
 function currentFile(path: string, fs: WriteFs): { before: string; exists: boolean; observed: PreWriteState } {
   const observed = preWriteState(path, fs);
   if (observed.kind === "blocked") throw new Error(`${path} could not be observed: ${observed.cause}`);
-  const entry = fs.entry(path);
   if (observed.kind === "absent") {
-    if (entry.kind !== "absent") throw new Error(`${path} changed while the install was being read`);
     return { before: "", exists: false, observed };
   }
-  if (entry.kind !== "file") throw new Error(`${path} is ${entry.kind}, not a regular file`);
-  const bytes = observedBytes(observed);
-  if (bytes === undefined) throw new Error(`${path} could not be read`);
+  if (observed.symlink) throw new Error(`${path} is a symbolic link, not a regular file`);
   try {
-    return { before: new TextDecoder("utf-8", { fatal: true }).decode(bytes), exists: true, observed };
+    return { before: new TextDecoder("utf-8", { fatal: true }).decode(observed.bytes), exists: true, observed };
   } catch {
     throw new Error(`${path} is not valid UTF-8 text`);
   }

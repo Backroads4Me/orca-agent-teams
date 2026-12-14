@@ -156,17 +156,22 @@ test("installing the same bytes again writes nothing", () => {
  */
 function readBackFs(target: string, answer: "nothing stands" | "a link stands" | "no bytes" | "other bytes"): RecordingWriteFs {
   const inner = recordingWriteFs();
+  let renamed = false;
   return {
     ...inner,
+    rename: (from, to) => {
+      inner.rename(from, to);
+      if (to === target) renamed = true;
+    },
     entry: (path) => {
       if (path !== target) return inner.entry(path);
       if (answer === "nothing stands") return { kind: "absent" };
-      if (answer === "a link stands") return { kind: "symlink", target: join(dirname(target), "someone-elses-guidance.md") };
+      if (answer === "a link stands" && renamed) return { kind: "symlink", target: join(dirname(target), "someone-elses-guidance.md") };
       return inner.entry(path);
     },
     readNoFollow: (path) => {
       if (path !== target) return inner.readNoFollow(path);
-      if (answer === "no bytes" || answer === "nothing stands" || answer === "a link stands") return undefined;
+      if (answer === "no bytes" || answer === "nothing stands" || (answer === "a link stands" && renamed)) return undefined;
       return new TextEncoder().encode("---\nname: agent-teams-edit\ndescription: Not what was written.\n---\n\nSomeone else's guidance.\n");
     },
   };

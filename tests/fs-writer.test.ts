@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { chmodSync, lstatSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
-import { nodeWriteFs, observedBytes, preWriteState, writeObservedFile, WriteBlocked, WriteFailure, writeFileIfChanged, WriteModeUnknown, WriteStalePairing, type PreWriteState, type WriteFs } from "../src/worker/fs-writer.ts";
+import { nodeWriteFs, preWriteState, writeObservedFile, WriteFailure, writeFileIfChanged, WriteModeUnknown, type WriteFs } from "../src/worker/fs-writer.ts";
 import { createFileIfAbsent, readBack, type PathProbe } from "../src/worker/fs-writer.ts";
 import { installOwnedFile, ownedBytesWithHeader, readOwnership, type Ownership } from "../src/worker/mcp-copy.ts";
 
@@ -98,147 +97,6 @@ function silentBitsFs(path: string, wide: string): { fs: WriteFs; bitsAsked: str
   };
 }
 
-/** The bytes as their owner can measure them, which needs the file open to read. */
-function digestWhileReadable(path: string, mode: number): string {
-  chmodSync(path, 0o600);
-  const hash = createHash("sha256").update(readFileSync(path)).digest("hex");
-  chmodSync(path, mode);
-  return hash;
-}
-
-test("a fabricated absence is no answer: it cannot replace a foreign file the plugin cannot read", () => {
-  const tree = tempTree("agent-teams-writer-");
-  const path = join(tree.dir, "sealed", "work.mjs");
-  // A file this plugin may replace and cannot read, which is the pair of facts the ownership question
-  // exists to settle. The fabricated state claims the writer already asked and found nothing there.
-  tree.write(join("sealed", "work.mjs"), SEALED, 0o000);
-  const before = digestWhileReadable(path, 0o000);
-  const { fs, ops } = recordingRealFs();
-  try {
-    assert.throws(
-      () => writeFileIfChanged(path, WANTED, fs, undefined, { kind: "absent" } as PreWriteState),
-      (error: unknown) =>
-        error instanceof WriteBlocked && error.target === path && error.causeText === "the file gave no bytes",
-      "the writer asked its own question, was given no bytes, and stopped there",
-    );
-    assert.deepEqual(ops, [], `no folder made, no temp file, no rename, no chmod: ${JSON.stringify(ops)}`);
-    assert.equal(digestWhileReadable(path, 0o000), before, "the bytes the plugin could not read are the bytes still there");
-    chmodSync(path, 0o600);
-    assert.equal(readFileSync(path, "utf8"), SEALED, "and not the bytes the caller wished were there");
-  } finally {
-    chmodSync(path, 0o600);
-    tree.remove();
-  }
-});
-
-test("a fabricated read is no evidence either: it cannot make a changed file look unchanged", () => {
-  const tree = tempTree("agent-teams-writer-");
-  const path = join(tree.dir, "work.mjs");
-  tree.write("work.mjs", SEALED);
-  const { fs, ops } = recordingRealFs();
-  try {
-    // The claim is bytes in hand, which is all a caller can now assert: the type has no place left to
-    // put bytes, so a value with this shape cannot carry an answer, only imitate one. A writer that
-    // believed it would answer "the file already holds these bytes" and leave the stranger's bytes
-    // standing, so the file itself is what settles this: the writer reads it, and finds other bytes.
-    const outcome = writeFileIfChanged(path, WANTED, fs, undefined, { kind: "read", path } as PreWriteState);
-    assert.equal(outcome.wrote, true, "the writer read the file for itself and found other bytes there");
-    assert.equal(readFileSync(path, "utf8"), WANTED, "and the file now holds what the caller asked for");
-    assert.equal(ops.filter((op) => op.startsWith("createExclusive")).length, 1, "the bytes went to one temp file");
-    assert.equal(ops.filter((op) => op.startsWith("rename")).length, 1, "and arrived by rename");
-  } finally {
-    tree.remove();
-  }
-});
-
-test("an issued state is the writer's answer, and a copy of that state is not", () => {
-  const tree = tempTree("agent-teams-writer-");
-  const { fs } = recordingRealFs();
-  try {
-    // A sealed file's answer is `blocked`. Handed back as the object `preWriteState` issued, it stops
-    // the write; written out and read back in, the same content stops nothing, because the writer's
-    // own question is what the guarantee rests on.
-    for (const name of ["sealed-a.mjs", "sealed-b.mjs"]) {
-      const path = join(tree.dir, name);
-      tree.write(name, SEALED, 0o000);
-      const before = digestWhileReadable(path, 0o000);
-      const issued = preWriteState(path, fs);
-      assert.equal(issued.kind, "blocked", `the sealed file answers blocked: ${JSON.stringify(issued)}`);
-      assert.throws(() => writeFileIfChanged(path, WANTED, fs, undefined, issued), WriteBlocked, "the issued answer is honoured");
-      assert.equal(digestWhileReadable(path, 0o000), before, "and the sealed file is the file that stays");
-      // The file opens to the plugin, so the writer's own question now answers differently. A copy of
-      // the old answer must not be allowed to keep a write stopped on a question nobody re-asked.
-      chmodSync(path, 0o600);
-      const copies: Array<[string, PreWriteState]> = [
-        ["spread", { ...issued } as PreWriteState],
-        ["json round trip", JSON.parse(JSON.stringify(issued)) as PreWriteState],
-      ];
-      for (const [which, copy] of copies) {
-        const bytes = `${WANTED}${which}\n`;
-        assert.equal(copy.kind, "blocked", `the ${which} carries the same content`);
-        const outcome = writeFileIfChanged(path, bytes, fs, undefined, copy);
-        assert.equal(outcome.wrote, true, `the ${which} is a shape, so the writer asked again and found readable bytes`);
-        assert.equal(readFileSync(path, "utf8"), bytes, `and the ${which} did not keep the file sealed shut`);
-      }
-    }
-  } finally {
-    tree.remove();
-  }
-});
-
-test("an issued state still decides the byte-equal no-op, without a second read", () => {
-  const tree = tempTree("agent-teams-writer-");
-  const path = join(tree.dir, "work.mjs");
-  tree.write("work.mjs", WANTED);
-  const seen: string[] = [];
-  const inner = recordingRealFs();
-  const fs: WriteFs = {
-    ...inner.fs,
-    read: (at) => {
-      seen.push(at);
-      return inner.fs.read(at);
-    },
-  };
-  try {
-    const issued = preWriteState(path, fs);
-    assert.equal(issued.kind, "read", "the file holds the wanted bytes, so the answer is bytes in hand");
-    // An independent writer changes the file behind the plugin's back. This window is an
-    // accepted limit: the run acts on the one answer it observed, which is why the answer is worth
-    // passing down at all.
-    tree.write("work.mjs", "bytes another process put here\n");
-    const outcome = writeFileIfChanged(path, WANTED, fs, undefined, issued);
-    assert.equal(outcome.wrote, false, "the issued answer said the bytes already matched, so nothing was written");
-    assert.equal(outcome.reason, "the file already holds these bytes", "and says so in the writer's own words");
-    assert.deepEqual(seen, [path], `the writer trusted the answer it issued, not a second reading: ${JSON.stringify(seen)}`);
-  } finally {
-    tree.remove();
-  }
-});
-
-test("an answer about one path is not spent at another", () => {
-  const tree = tempTree("agent-teams-writer-");
-  const known = join(tree.dir, "known.mjs");
-  const sealed = join(tree.dir, "sealed.mjs");
-  tree.write("known.mjs", WANTED);
-  tree.write("sealed.mjs", SEALED, 0o000);
-  const { fs, ops } = recordingRealFs();
-  try {
-    const issued = preWriteState(known, fs);
-    assert.equal(issued.kind, "read", "the first path answers bytes in hand");
-    const before = digestWhileReadable(sealed, 0o000);
-    assert.throws(
-      () => writeFileIfChanged(sealed, WANTED, fs, undefined, issued),
-      WriteBlocked,
-      "the second path was never answered for, so the writer asks and is itself blocked",
-    );
-    assert.deepEqual(ops, [], `nothing was made and nothing renamed: ${JSON.stringify(ops)}`);
-    assert.equal(digestWhileReadable(sealed, 0o000), before, "the sealed file is the file that stays");
-  } finally {
-    chmodSync(sealed, 0o600);
-    tree.remove();
-  }
-});
-
 test("the writer's own three endings still work: create, replace, and do nothing", () => {
   const tree = tempTree("agent-teams-writer-");
   const { fs, ops } = recordingRealFs();
@@ -246,6 +104,9 @@ test("the writer's own three endings still work: create, replace, and do nothing
     const fresh = join(tree.dir, "out", "fresh.mjs");
     const created = writeFileIfChanged(fresh, WANTED, fs, 0o600);
     assert.equal(created.wrote, true, "proven absence creates, folder included");
+    assert.ok(created.temp, "the write creates a temporary file");
+    assert.equal(dirname(created.temp), dirname(fresh), "the temporary file is beside its target");
+    assert.ok(ops.findIndex((op) => op.startsWith("createExclusive")) < ops.findIndex((op) => op.startsWith("rename")), "the temp is written before the rename");
     assert.equal(readFileSync(fresh, "utf8"), WANTED);
     assert.equal(nodeWriteFs.mode(fresh), 0o600, "and it carries the mode the caller asked for");
 
@@ -266,56 +127,22 @@ test("the writer's own three endings still work: create, replace, and do nothing
   }
 });
 
-test("an issued answer's bytes belong to the writer, and scribbling on them changes nothing", () => {
+test("a final-component symlink is refused without touching its target", () => {
   const tree = tempTree("agent-teams-writer-");
-  const path = join(tree.dir, "work.mjs");
-  const OLD = "the bytes standing on disk\n";
-  // The same width as OLD, so rewriting one into the other with `.set` is a substitution and not a
-  // resize, which is what the review's probe did.
-  const NEW = "the bytes the caller wants\n";
-  assert.equal(NEW.length, OLD.length, "the two texts stand the same width on purpose");
-  tree.write("work.mjs", OLD);
-  // One array behind every read, the way a cache would serve them, so anything that can see that
-  // array can edit what a reader believes it read. The writer keeps its own copy from the first answer.
-  const shared = new TextEncoder().encode(OLD);
-  const inner = recordingRealFs();
-  const fs: WriteFs = { ...inner.fs, read: (at) => (at === path ? shared : inner.fs.read(at)) };
+  const target = tree.write("owned.mjs", "the original bytes\n");
+  const path = join(tree.dir, "link.mjs");
+  symlinkSync(target, path);
+  const { fs, ops } = recordingRealFs();
   try {
-    const issued = preWriteState(path, fs);
-    assert.equal(issued.kind, "read", "the file answered, so the answer is bytes in hand");
-    assert.equal("bytes" in issued, false, "and the handle the caller holds carries none of them");
-    assert.ok(Object.isFrozen(issued), "the handle itself cannot be edited either");
-
-    const first = observedBytes(issued);
-    const second = observedBytes(issued);
-    assert.ok(first !== undefined && second !== undefined, "an issued read answer has bytes to hand out");
-    assert.notEqual(first, second, "each call mints a fresh copy, so no two holders share one array");
-    assert.deepEqual(Array.from(first ?? []), Array.from(new TextEncoder().encode(OLD)), "and the copy is what the writer read");
-
-    // The attack the review ran, in every shape a caller can reach: rewrite the bytes behind a
-    // genuinely issued answer with `.set` and with indexed assignment, rewrite the copies it hands
-    // out, rewrite the array the filesystem is serving, and hand the same answer back. The wanted
-    // bytes are the rewritten ones, so a writer comparing against anything but its own snapshot
-    // answers that the file already holds them.
-    const forged = new TextEncoder().encode(NEW);
-    const handle = issued as unknown as { bytes?: Uint8Array };
-    handle.bytes?.set(forged);
-    if (handle.bytes !== undefined) handle.bytes[0] = forged[0] ?? 0;
-    if (first !== undefined) first.set(forged);
-    if (second !== undefined) second[0] = forged[0] ?? 0;
-    shared.set(forged);
-
-    const outcome = writeFileIfChanged(path, NEW, fs, undefined, issued);
-    assert.equal(outcome.wrote, true, "the writer compared against the bytes it read, which were the old ones");
-    assert.notEqual(outcome.reason, "the file already holds these bytes", "a file the writer never saw is not reported as current");
-    assert.equal(readFileSync(path, "utf8"), NEW, "and the wanted bytes are the bytes on disk");
-    assert.equal(inner.ops.filter((op) => op.startsWith("createExclusive")).length, 1, "the bytes went to one temp file");
-    assert.equal(inner.ops.filter((op) => op.startsWith("rename")).length, 1, "and arrived by rename");
-    assert.equal(observedBytes(issued), undefined, "and once this run has decided on the answer it is retired, so it hands no bytes to a later judgement");
+    assert.throws(() => writeFileIfChanged(path, WANTED, fs, 0o600), WriteModeUnknown);
+    assert.deepEqual(ops, [], "the refusal makes no directory, temp file, or rename");
+    assert.ok(lstatSync(path).isSymbolicLink(), "the link remains at the requested path");
+    assert.equal(readFileSync(target, "utf8"), "the original bytes\n", "the linked file is unchanged");
   } finally {
     tree.remove();
   }
 });
+
 
 const OWNERSHIP: Ownership = { plugin: "agent-teams", pluginName: "Agent Teams", version: "0.1.0" };
 
@@ -347,148 +174,15 @@ test("a readable foreign file is the writer's to replace and the installer's to 
   }
 });
 
-test("a handle settles one decision, and the call after it asks again", () => {
-  const tree = tempTree("agent-teams-writer-");
-  const path = join(tree.dir, "work.mjs");
-  const OLD = "the bytes standing on disk first\n";
-  const NEW = "the bytes the first call wrote\n";
-  tree.write("work.mjs", OLD);
-  const inner = recordingRealFs();
-  let reads = 0;
-  const fs: WriteFs = { ...inner.fs, read: (at) => { reads += 1; return inner.fs.read(at); } };
-  try {
-    const issued = preWriteState(path, fs);
-    assert.equal(reads, 1, "asking the question costs one read");
 
-    const first = writeFileIfChanged(path, NEW, fs, undefined, issued);
-    assert.equal(first.wrote, true, "the first call acts on the answer it was given");
-    assert.equal(reads, 1, "and rests on that answer instead of reading the file a second time");
-    assert.equal(readFileSync(path, "utf8"), NEW, "so the new bytes are on disk");
-
-    // The reviewer's sequence: one handle, two calls. The snapshot behind it still says OLD, so a
-    // writer that honoured a spent handle would answer that the file already holds those bytes while
-    // it holds NEW, and would keep answering that however often it was asked.
-    const second = writeFileIfChanged(path, OLD, fs, undefined, issued);
-    assert.equal(second.wrote, true, "the answer that justified the first write is stale, so the writer asked again");
-    assert.notEqual(second.reason, "the file already holds these bytes", "and the file did not hold them");
-    assert.ok(reads >= 2, `the spent handle bought a fresh observation, reads=${String(reads)}`);
-    assert.equal(readFileSync(path, "utf8"), OLD, "and the older bytes are the bytes on disk now");
-
-    // The run is not left owing either: the newest bytes are not on disk, and a writer still leaning
-    // on its first snapshot would call putting them there unnecessary.
-    const third = writeFileIfChanged(path, NEW, fs, undefined, issued);
-    assert.equal(third.wrote, true, "an answer nobody may lean on twice never reports a stale file as current");
-    assert.equal(readFileSync(path, "utf8"), NEW, "and the wanted bytes are there in the end");
-  } finally {
-    tree.remove();
-  }
-});
-
-test("an answer from one adapter is no answer for the adapter a write goes through", () => {
-  const tree = tempTree("agent-teams-writer-");
-  const DISK = "what the real file holds\n";
-  const MIRROR = "what the mirror says is there\n";
-  // A second adapter with its own view of one name: it answers MIRROR where the disk answers DISK.
-  const mirrorBytes = new TextEncoder().encode(MIRROR);
-  const viewOf = (at: string, bytes: Uint8Array): WriteFs => ({
-    ...nodeWriteFs,
-    read: (path) => (path === at ? new Uint8Array(bytes) : nodeWriteFs.read(path)),
-  });
-  try {
-    const path = join(tree.dir, "work.mjs");
-    tree.write("work.mjs", DISK);
-    const fromMirror = preWriteState(path, viewOf(path, mirrorBytes));
-    assert.equal(fromMirror.kind, "read", "the mirror says bytes stand at the name");
-    const toDisk = writeFileIfChanged(path, MIRROR, nodeWriteFs, undefined, fromMirror);
-    assert.equal(toDisk.wrote, true, "the real file was never observed, so the writer observed it");
-    assert.notEqual(toDisk.reason, "the file already holds these bytes", "another adapter's bytes are not this file's bytes");
-    assert.equal(readFileSync(path, "utf8"), MIRROR, "and the write happened because the disk held something else");
-
-    // The other direction settles a different way: asked through the mirror, the answer is that its
-    // bytes already stand there, so the real file is left alone. A writer that took the disk's answer
-    // for the mirror's question would have renamed straight over it.
-    const quiet = join(tree.dir, "quiet.mjs");
-    tree.write("quiet.mjs", DISK);
-    const fromDisk = preWriteState(quiet, nodeWriteFs);
-    assert.equal(fromDisk.kind, "read", "the disk says bytes stand at that name");
-    const toMirror = writeFileIfChanged(quiet, MIRROR, viewOf(quiet, mirrorBytes), undefined, fromDisk);
-    assert.equal(toMirror.wrote, false, "asked of the mirror, the wanted bytes are already what it reports");
-    assert.equal(readFileSync(quiet, "utf8"), DISK, "and nothing reached the real file, which the mirror does not write");
-  } finally {
-    tree.remove();
-  }
-});
 
 /**
  * The pairing refusal, with the two things that make it a refusal rather than a read that failed: it
  * names the path it left alone and says which way the answer stopped being current, and it never blames
  * a read, because the refusal happens before anything was read, written or made.
  */
-function expectStale(thunk: () => unknown, path: string, cause: string): void {
-  assert.throws(
-    thunk,
-    (error: unknown) => {
-      assert.ok(error instanceof WriteStalePairing, `a refused pairing is its own outcome, not ${String(error)}`);
-      assert.equal(error.target, path, "it names the path this call left as it found it");
-      assert.equal(error.causeText, cause, "and says which way the answer stopped being current");
-      assert.doesNotMatch(error.message, /read back|could not be read|cannot confirm|unverified/i, "a pairing refusal never blames a read, because no read was attempted");
-      return true;
-    },
-  );
-}
 
-test("a policy write refuses an answer an earlier write already settled, before it touches the filesystem", () => {
-  const tree = tempTree("agent-teams-writer-");
-  const path = join(tree.dir, "work.mjs");
-  tree.write("work.mjs", "the bytes the plugin owns\n");
-  const { fs, ops } = recordingRealFs();
-  try {
-    const issued = preWriteState(path, fs);
-    const first = writeObservedFile({ path, bytes: "the bytes the plugin wants now\n", fs, observed: issued });
-    assert.equal(first.wrote, true, "the current answer carries the first write");
-    assert.equal(first.reobserved, false, "and the outcome says the decision came from that answer");
 
-    const mark = ops.length;
-    expectStale(() => writeObservedFile({ path, bytes: "the bytes a second call wants\n", fs, observed: issued }), path, "an earlier write already settled that answer");
-    assert.deepEqual(ops.slice(mark), [], "the refusal made no folder, no temp file and no rename");
-    assert.equal(readFileSync(path, "utf8"), "the bytes the plugin wants now\n", "and the file is what the first write left behind");
-  } finally {
-    tree.remove();
-  }
-});
-
-test("a policy write refuses an answer from another path, another adapter, or nobody, before it touches the filesystem", () => {
-  const tree = tempTree("agent-teams-writer-");
-  const ours = join(tree.dir, "ours.mjs");
-  const other = join(tree.dir, "other.mjs");
-  tree.write("ours.mjs", "what the plugin's file holds\n");
-  tree.write("other.mjs", "what a second file holds\n");
-  const { fs, ops } = recordingRealFs();
-  try {
-    const forOurs = preWriteState(ours, fs);
-    const markPath = ops.length;
-    expectStale(() => writeObservedFile({ path: other, bytes: "wanted there\n", fs, observed: forOurs }), other, "that answer was asked at a different path");
-    assert.deepEqual(ops.slice(markPath), [], "the refusal at the second path touched nothing");
-    assert.equal(readFileSync(other, "utf8"), "what a second file holds\n", "and its bytes are untouched");
-
-    // A second adapter's view of one name answers a different question, so its answer is refused too.
-    const mirror: WriteFs = { ...fs, read: (at) => (at === ours ? new TextEncoder().encode("what the mirror says\n") : fs.read(at)) };
-    const fromMirror = preWriteState(ours, mirror);
-    assert.equal(fromMirror.kind, "read", "the mirror says bytes stand at the name");
-    const markAdapter = ops.length;
-    expectStale(() => writeObservedFile({ path: ours, bytes: "wanted here\n", fs, observed: fromMirror }), ours, "that answer was asked of a different filesystem");
-    assert.deepEqual(ops.slice(markAdapter), [], "and this refusal touched nothing either");
-
-    // A value that was never issued is not an answer at all, and the policy door says so rather than
-    // quietly asking its own question, which is what the writer's own door does with it.
-    const markForgery = ops.length;
-    expectStale(() => writeObservedFile({ path: ours, bytes: "wanted here\n", fs, observed: { kind: "read", path: ours } as unknown as PreWriteState }), ours, "this module never issued that answer");
-    assert.deepEqual(ops.slice(markForgery), [], "nothing was written on a made-up answer");
-    assert.equal(readFileSync(ours, "utf8"), "what the plugin's file holds\n", "and the owned file is as it was");
-  } finally {
-    tree.remove();
-  }
-});
 
 test("a policy write that keeps its answer decides from it, asks nothing more, and says which look it used", () => {
   const tree = tempTree("agent-teams-writer-");
@@ -523,109 +217,9 @@ test("a policy write that keeps its answer decides from it, asks nothing more, a
   }
 });
 
-test("a write that fails partway spends its answer, and the next call asks the question again", () => {
-  for (const where of ["createExclusive", "rename"] as const) {
-    const tree = tempTree("agent-teams-writer-");
-    const path = join(tree.dir, "work.mjs");
-    tree.write("work.mjs", "what the file holds\n");
-    const inner = recordingRealFs();
-    const wanted = `wanted after ${where}\n`;
-    // The failure is one-shot: the attempt under test breaks, and the call made after it is an
-    // ordinary write, so what is under test is the answer's state and not a permanently broken disk.
-    let armed = true;
-    const breakOnce = <A extends unknown[]>(why: string, then: (...args: A) => void) => (...args: A): void => {
-      if (!armed) {
-        then(...args);
-        return;
-      }
-      armed = false;
-      throw new Error(why);
-    };
-    const fs: WriteFs = {
-      ...inner.fs,
-      createExclusive: where === "createExclusive" ? breakOnce("the folder refused the temp file", inner.fs.createExclusive) : inner.fs.createExclusive,
-      rename: where === "rename" ? breakOnce("the rename did not land", inner.fs.rename) : inner.fs.rename,
-    };
-    try {
-      const issued = preWriteState(path, fs);
-      assert.throws(
-        () => writeObservedFile({ path, bytes: wanted, fs, observed: issued }),
-        (error: unknown) => error instanceof WriteFailure,
-        `the failure at ${where} is still reported as a failed write`,
-      );
-      // The answer was the one this decision acted on, so a second decision may not lean on a look
-      // taken before the attempt, whether or not the attempt reached the disk.
-      expectStale(() => writeObservedFile({ path, bytes: "wanted twice\n", fs, observed: issued }), path, "an earlier write already settled that answer");
-      const second = writeFileIfChanged(path, wanted, fs, undefined, issued);
-      assert.equal(second.wrote, true, `the call after a ${where} failure asked again and wrote`);
-      assert.equal(second.reobserved, true, "and it says it looked for itself");
-      assert.equal(readFileSync(path, "utf8"), wanted, "so the wanted bytes are the ones on disk");
-    } finally {
-      tree.remove();
-    }
-  }
-});
 
-test("a blocked answer is spent as well: when the block clears, the same answer buys a fresh look", () => {
-  const tree = tempTree("agent-teams-writer-");
-  const path = join(tree.dir, "sealed.mjs");
-  tree.write("sealed.mjs", SEALED, 0o000);
-  const { fs, ops } = recordingRealFs();
-  try {
-    const issued = preWriteState(path, fs);
-    assert.equal(issued.kind, "blocked", "nobody may read the file, so the answer is blocked");
-    assert.throws(
-      () => writeObservedFile({ path, bytes: "wanted while sealed\n", fs, observed: issued }),
-      (error: unknown) => error instanceof WriteBlocked && error.causeText === "the file gave no bytes",
-      "the policy door stops on a blocked answer too",
-    );
-    assert.deepEqual(ops, [], "and it stops before the folder, the temp file and the rename, so the record is empty");
-    chmodSync(path, 0o600);
-    const retry = writeFileIfChanged(path, "wanted once readable\n", fs, undefined, issued);
-    assert.equal(retry.wrote, true, "a settled blocked answer cannot keep the path blocked for later calls");
-    assert.equal(retry.reobserved, true, "and the retry rests on a look the writer took itself");
-    assert.equal(readFileSync(path, "utf8"), "wanted once readable\n", "so the wanted bytes are on disk");
-  } finally {
-    chmodSync(path, 0o600);
-    tree.remove();
-  }
-});
 
-test("a settled answer hands no bytes to a new ownership judgement, and a live one still does", () => {
-  const tree = tempTree("agent-teams-writer-");
-  const path = join(tree.dir, "work.mjs");
-  const HELD = "the bytes the file holds\n";
-  tree.write("work.mjs", HELD);
-  const { fs } = recordingRealFs();
-  try {
-    const live = preWriteState(path, fs);
-    assert.deepEqual(Array.from(observedBytes(live) ?? []), Array.from(new TextEncoder().encode(HELD)), "a live answer supplies its bytes, which is how a header gets judged");
-    const wrote = writeObservedFile({ path, bytes: "the bytes that judgement bought\n", fs, observed: live });
-    assert.equal(wrote.wrote, true, "and the write it bought landed");
-    assert.equal(observedBytes(live), undefined, "once settled, the same answer is not evidence for a second judgement");
-    assert.equal(observedBytes({ kind: "read", path } as unknown as PreWriteState), undefined, "and a value that was never issued never was");
-  } finally {
-    tree.remove();
-  }
-});
 
-test("every answer that says bytes are in hand carries them, so the no-bytes branch stays a tripwire", () => {
-  const tree = tempTree("agent-teams-writer-");
-  const { fs } = recordingRealFs();
-  const cases: readonly [string, string][] = [["empty-file", ""], ["one-byte", "x"], ["whole-file", "the bytes an owned file carries\n"]];
-  try {
-    for (const [name, content] of cases) {
-      tree.write(`${name}.mjs`, content);
-      const state = preWriteState(join(tree.dir, `${name}.mjs`), fs);
-      assert.equal(state.kind, "read", `${name}: the file is readable, so the answer is bytes in hand`);
-      const bytes = observedBytes(state);
-      assert.ok(bytes !== undefined, `${name}: an answer that says bytes are in hand has them`);
-      assert.equal(new TextDecoder().decode(bytes), content, `${name}: and they are the file's own bytes, no bytes included`);
-    }
-  } finally {
-    tree.remove();
-  }
-});
 
 /**
  * The permission bits, at the writer's own door.

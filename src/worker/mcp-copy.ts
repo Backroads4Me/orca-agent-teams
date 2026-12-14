@@ -26,7 +26,7 @@ import { isAbsolute } from "node:path";
 import { childEnv, type Env } from "../shared/cli.ts";
 import { MCP_SERVER_FILE, stableServerPath, type PathRoots } from "../shared/paths.ts";
 import { resolveStableServerPath } from "../shared/paths-node.ts";
-import { observedBytes, preWriteState, readBack, writeObservedFile, WriteBlocked, WriteModeUnknown, WriteStalePairing, nodeWriteFs, type PathProbe, type WriteFs, type WriteOutcome } from "./fs-writer.ts";
+import { preWriteState, readBack, writeObservedFile, WriteBlocked, WriteModeUnknown, nodeWriteFs, type PathProbe, type WriteFs, type WriteOutcome } from "./fs-writer.ts";
 
 /** Who owns the stable copy: the values stamped into its header. */
 export type Ownership = {
@@ -277,15 +277,9 @@ export function installedOutcome(
  *
  * Every installed file of this plugin - the stable server copy, the shared skill, and the team CLI -
  * comes through this one function, so no installer can be the one that forgot to ask what stands at
- * the path before writing. One question is asked, and it is asked once: `preWriteState` answers
- * proven absence, bytes in hand, or a state the filesystem would not answer for. Proven absence
- * creates. Bytes in hand settle the ownership header. The third stops the run with `blocked`, before
- * any directory is made, any temp file created, or any rename. The write then goes through
- * `writeObservedFile`, which is the door that takes the answer the header was judged from and refuses
- * it if it is no longer the current one for this path and this filesystem - before the folder, before
- * the temp file, before the rename. A refused pairing retires the judgement rather than patching it:
- * `installOwnedFile` takes the whole ownership decision again from a fresh observation, and an install
- * that cannot pair within `PAIRING_ATTEMPTS` rounds reports `blocked` instead of writing.
+ * the path before writing. `preWriteState` answers proven absence, bytes in hand, or a state the
+ * filesystem would not answer for. Proven absence creates. Bytes in hand settle the ownership header.
+ * A blocked answer stops the run before any directory is made, any temp file created, or any rename.
  *
  * How a header is read is the caller's, because the three files wear it in different forms: a
  * JavaScript comment for the bundles, an HTML comment after the frontmatter for the skill. The bytes
@@ -313,73 +307,36 @@ export function installOwnedFile(options: {
   desiredMode?: number;
 }): InstallOutcome {
   const { path, wanted, ownership, fs } = options;
-  // The ownership judgement and the write are one decision about one path, so they rest on one answer,
-  // and `writeObservedFile` is what makes that a rule rather than a habit. It refuses an answer that is
-  // no longer current before anything is touched, which is the sign that the header above was judged
-  // from a file this write would not have seen. A stale judgement is retired, not repaired: observation,
-  // header and pairing are all taken again, and an install that cannot establish a valid pairing inside
-  // `PAIRING_ATTEMPTS` rounds reports `blocked` rather than writing on an answer it does not hold.
-  for (let attempt = 1; ; attempt += 1) {
-    const state = preWriteState(path, fs);
-    if (state.kind === "blocked") {
-      return { path, status: "blocked", wrote: false, reason: `the file could not be read to learn whose file it is, so nothing was written: ${state.cause}` };
-    }
-    if (state.kind === "read") {
-      const bytes = observedBytes(state);
-      if (bytes === undefined) {
-        // A `read` answer from `preWriteState` always carries its bytes, so a handle without them never
-        // came from it. That is this module's own bookkeeping failing rather than the filesystem
-        // declining to answer, and the owner still sees the fail-closed family: nothing was written, and
-        // nothing here claims a read was attempted or a byte was in doubt.
-        return { path, status: "blocked", wrote: false, reason: "the answer this module holds for the path carries no bytes, which is its own bookkeeping rather than anything the filesystem said, so nothing was written" };
-      }
-      const owned = judgeOwnership(bytes, ownership, options.readHeader);
-      if (owned.kind === "unowned") {
-        return { path, status: "refused", reason: `the file carries no agent-teams ownership header, so it is not this plugin's file to replace` };
-      }
-      if (owned.kind === "foreign") {
-        return { path, status: "refused", reason: `the file belongs to plugin "${owned.owner.plugin}", not "${ownership.plugin}"`, ownership: owned.owner };
-      }
-      if (compareVersions(owned.owner.version, ownership.version) > 0) {
-        return { path, status: "refused", reason: `the file was installed by a newer version (${owned.owner.version}) than this one (${ownership.version})`, ownership: owned.owner };
-      }
-    }
-    let wrote: WriteOutcome;
-    try {
-      wrote = writeObservedFile({ path, bytes: wanted, fs, desiredMode: options.desiredMode, observed: state });
-    } catch (error) {
-      // The writer asks the same question itself, so an entry that turned between the two answers
-      // stops here rather than renaming. Both routes carry the same claim: nothing was written.
-      if (error instanceof WriteBlocked) {
-        return { path, status: "blocked", wrote: false, reason: `the file could not be read to learn whose file it is, so nothing was written: ${error.causeText}` };
-      }
-      // A name whose permission bits are only reachable by following a link is the writer refusing to
-      // leave bits it never decided, and it refuses before the folder, the temp file and the rename, so
-      // nothing of this call is on the disk. The owner sees the same fail-closed family as a lookup that
-      // would not answer, with the bits named as the cause rather than a read that failed.
-      if (error instanceof WriteModeUnknown) {
-        return { path, status: "blocked", wrote: false, reason: `the file's permission bits could not be learned without following the link, so nothing was written: ${error.causeText}` };
-      }
-      if (error instanceof WriteStalePairing) {
-        if (attempt >= PAIRING_ATTEMPTS) {
-          return { path, status: "blocked", wrote: false, reason: `this install could not establish a current answer for the path in ${PAIRING_ATTEMPTS} attempts, so nothing was written: ${error.causeText}` };
-        }
-        continue;
-      }
-      throw error;
-    }
-    return installedOutcome(path, wanted, wrote, ownership, fs);
+  const state = preWriteState(path, fs);
+  if (state.kind === "blocked") {
+    return { path, status: "blocked", wrote: false, reason: `the file could not be read to learn whose file it is, so nothing was written: ${state.cause}` };
   }
+  if (state.kind === "read") {
+    const owned = judgeOwnership(state.bytes, ownership, options.readHeader);
+    if (owned.kind === "unowned") {
+      return { path, status: "refused", reason: `the file carries no agent-teams ownership header, so it is not this plugin's file to replace` };
+    }
+    if (owned.kind === "foreign") {
+      return { path, status: "refused", reason: `the file belongs to plugin "${owned.owner.plugin}", not "${ownership.plugin}"`, ownership: owned.owner };
+    }
+    if (compareVersions(owned.owner.version, ownership.version) > 0) {
+      return { path, status: "refused", reason: `the file was installed by a newer version (${owned.owner.version}) than this one (${ownership.version})`, ownership: owned.owner };
+    }
+  }
+  let wrote: WriteOutcome;
+  try {
+    wrote = writeObservedFile({ path, bytes: wanted, fs, desiredMode: options.desiredMode, observed: state });
+  } catch (error) {
+    if (error instanceof WriteBlocked) {
+      return { path, status: "blocked", wrote: false, reason: `the file could not be read to learn whose file it is, so nothing was written: ${error.causeText}` };
+    }
+    if (error instanceof WriteModeUnknown) {
+      return { path, status: "blocked", wrote: false, reason: `the file's permission bits could not be learned without following the link, so nothing was written: ${error.causeText}` };
+    }
+    throw error;
+  }
+  return installedOutcome(path, wanted, wrote, ownership, fs);
 }
-
-/**
- * How many times one install will make its ownership decision before it gives up.
- *
- * A pairing can only go stale between the judgement and the write, so a second look normally settles it,
- * and a third failing look means the path is being fought over rather than installed onto. The bound is
- * what keeps a retry honest: without it a rival could keep an install spinning forever.
- */
-const PAIRING_ATTEMPTS = 3;
 
 /**
  * Install `server` at the stable copy path, or explain why it will not.

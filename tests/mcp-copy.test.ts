@@ -44,7 +44,7 @@ import {
 } from "../src/worker/mcp-copy.ts";
 import { assertInstalledBundle, HEADER_MIGRATION } from "./install-invariants.ts";
 import { recordingWriteFs, type RecordingWriteFs } from "./team-fixtures.ts";
-import { nodeWriteFs, observedBytes, preWriteState, writeObservedFile, writeFileIfChanged, WriteStalePairing, type WriteFs } from "../src/worker/fs-writer.ts";
+import { nodeWriteFs, type WriteFs } from "../src/worker/fs-writer.ts";
 
 const OWNER: Ownership = { plugin: "agent-teams", pluginName: "Agent Teams", version: "0.1.0" };
 const SERVER_BYTES = "export function main() {\n  return 'the server';\n}\n";
@@ -167,17 +167,23 @@ test("a newer version's copy is left alone, and an older one is replaced", () =>
  */
 function readBackFs(target: string, answer: "nothing stands" | "a link stands" | "no bytes" | "other bytes"): RecordingWriteFs {
   const inner = recordingWriteFs();
+  let renamed = false;
   return {
     ...inner,
+    rename: (from, to) => {
+      inner.rename(from, to);
+      if (to === target) renamed = true;
+    },
     entry: (path) => {
       if (path !== target) return inner.entry(path);
       if (answer === "nothing stands") return { kind: "absent" };
-      if (answer === "a link stands") return { kind: "symlink", target: join(dirname(target), "someone-elses-server.mjs") };
+      if (answer === "a link stands" && renamed) return { kind: "symlink", target: join(dirname(target), "someone-elses-server.mjs") };
       return inner.entry(path);
     },
     readNoFollow: (path) => {
       if (path !== target) return inner.readNoFollow(path);
       if (answer === "no bytes") return undefined;
+      if (answer === "a link stands" && renamed) return undefined;
       if (answer === "other bytes") return new TextEncoder().encode("// somebody else's server\n");
       return inner.readNoFollow(path);
     },
@@ -686,60 +692,6 @@ test("the three states keep their three endings for the stable copy", () => {
     assert.equal(refused.status, "refused", JSON.stringify(refused));
     assert.match(refused.reason ?? "", /carries no agent-teams ownership header/, "a read that answered gives an ownership answer");
     assert.equal(readFileSync(foreign, "utf8"), "console.log('nobody from agent-teams wrote this');\n");
-  } finally {
-    tree.remove();
-  }
-});
-
-test("an install whose pairing went stale mid-write is refused before anything is touched, and the stranger keeps its file", () => {
-  const tree = tempTree("agent-teams-stale-");
-  const FOREIGN = "another vendor's server, with no header of ours in it\n";
-  try {
-    const path = target(tree);
-    mkdirSync(dirname(path), { recursive: true });
-    const ours = ownedBytesWithHeader(SERVER_BYTES, OWNER);
-    writeFileSync(path, ours);
-    // Every byte-moving call is noted, so "the refusal touched nothing" is a measurement and not a claim.
-    const ops: string[] = [];
-    const fs: WriteFs = {
-      ...nodeWriteFs,
-      entry: (at) => { ops.push(`entry ${at}`); return nodeWriteFs.entry(at); },
-      read: (at) => { ops.push(`read ${at}`); return nodeWriteFs.read(at); },
-      readNoFollow: (at) => { ops.push(`readNoFollow ${at}`); return nodeWriteFs.readNoFollow(at); },
-      mkdir: (at) => { ops.push(`mkdir ${at}`); nodeWriteFs.mkdir(at); },
-      createExclusive: (at, bytes, mode) => { ops.push(`createExclusive ${at}`); nodeWriteFs.createExclusive(at, bytes, mode); },
-      rename: (from, to) => { ops.push(`rename ${from}->${to}`); nodeWriteFs.rename(from, to); },
-      remove: (at) => { ops.push(`remove ${at}`); nodeWriteFs.remove(at); },
-      chmod: (at, mode) => { ops.push(`chmod ${at}:${mode}`); nodeWriteFs.chmod(at, mode); },
-      symlink: (to, at) => { ops.push(`symlink ${at}`); nodeWriteFs.symlink(to, at); },
-    };
-
-    // The judgement the installer is about to make, taken from a file that genuinely is ours.
-    const state = preWriteState(path, fs);
-    assert.equal(state.kind, "read", "the file answered, so ownership can be judged from it");
-    assert.deepEqual(readOwnership(observedBytes(state) ?? new Uint8Array(0)), { plugin: "agent-teams", pluginName: "Agent Teams", version: "0.1.0" }, "and it says the file is ours");
-
-    // A rival then puts a headerless foreign file at the path, and an earlier write settles the answer.
-    // This is the moment the two halves of the install would come from two different files: the header
-    // was read from ours, and the bytes the write would match against are the stranger's.
-    writeFileSync(path, FOREIGN);
-    assert.equal(writeFileIfChanged(path, ours, fs, undefined, state).wrote, false, "the answer was still current for that call, which wrote nothing");
-
-    const mark = ops.length;
-    assert.throws(
-      () => writeObservedFile({ path, bytes: ours, fs, observed: state }),
-      (error: unknown) => error instanceof WriteStalePairing && error.causeText === "an earlier write already settled that answer",
-      "the policy write refuses the settled answer rather than quietly asking its own question",
-    );
-    assert.deepEqual(ops.slice(mark), [], "the refusal made no folder, no temp file and no rename, and asked nothing either");
-    assert.equal(readFileSync(path, "utf8"), FOREIGN, "so the stranger's bytes are still what stands at the path");
-
-    // And the installer as a whole, which takes its own fresh answer, refuses the stranger's file: the
-    // plugin's bytes never reach it, which is the whole point of coupling the two halves.
-    const outcome = installOwnedFile({ path, wanted: ours, ownership: OWNER, fs, readHeader: readOwnership });
-    assert.equal(outcome.status, "refused", JSON.stringify(outcome));
-    assert.match(outcome.reason ?? "", /carries no agent-teams ownership header/, "the fresh look found no header, which is what an ownership answer is made of");
-    assert.equal(readFileSync(path, "utf8"), FOREIGN, "and the foreign file is byte for byte what the rival left there");
   } finally {
     tree.remove();
   }
