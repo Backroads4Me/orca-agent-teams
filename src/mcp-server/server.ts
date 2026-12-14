@@ -32,7 +32,7 @@ import { MCP_SERVER_FILE, MCP_SERVER_MAIN_EXPORT } from "../shared/paths.ts";
 import { nodeReadFs, resolveTeamTarget, type ReadFs } from "../shared/team-target.ts";
 import { gateBlocked, validateTeam, type TeamFile } from "../shared/schema.ts";
 import { nameKey, nameListed, slotValue } from "../shared/slots.ts";
-import { LEAD_NAME_FALLBACK, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT, type ProjectMode } from "../shared/defaults.ts";
+import { LEAD_NAME_FALLBACK, SELECTION_DEFAULT } from "../shared/defaults.ts";
 
 const SERVER_NAME = "agent-teams";
 const SERVER_VERSION = "0.1.0";
@@ -78,16 +78,6 @@ export type ProfileListing = {
   team: string;
   description?: string;
   lead: { name: string };
-  /**
-   * What a worker may do with its result, the value the lead writes into every brief.
-   *
-   * `PROJECT_MODE_DEFAULT` stands in when the team file names none, so the lead always has a
-   * mode to hand a worker; `projectModeDefaulted` is what says the value is the plugin's default
-   * rather than a choice the file's owner made.
-   */
-  projectMode: ProjectMode;
-  /** `true` when the team file named no mode and `projectMode` answers the default. */
-  projectModeDefaulted: boolean;
   members: ListedMember[];
 };
 
@@ -145,7 +135,7 @@ const getProfileSchema = z.object({ name: z.string() }).strict();
  */
 const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   list_profiles:
-    "List the team's lead and its enabled members for choosing whom to dispatch: name, whenToUse, notFor, writes and selection only. Call this first to choose a member. It deliberately does not return agent, model, effort or instructions: those belong to the chosen member alone, so call get_profile for one member rather than reading every profile. The answer also carries the team's project mode as `projectMode` (`pr-only`, `local-merge` or `read-only`) with `projectModeDefaulted` saying whether the team file named it or the plugin's default stood in; put that mode in every brief so a worker knows what it may do with its result.",
+    "List the team's lead and its enabled members for choosing whom to dispatch: name, whenToUse, notFor, writes and selection only. Call this first to choose a member. It deliberately does not return agent, model, effort or instructions: those belong to the chosen member alone, so call get_profile for one member rather than reading every profile.",
   get_profile:
     "Read the chosen member's launch settings - agent, model, effort, instructions, pinned and the ordered fallbacks - plus writes, folders and selection. Pass the exact name from list_profiles. Copy the returned agent, model and effort into the worker-start call yourself, and put the returned instructions at the top of the --spec, above the task: worker-start has no system-prompt flag, so that is the only place a worker reads them. When the answer carries no agent, the member runs on Orca's own default: read which agent the host's installed-agent list marks default, pass that id as --agent, and pass no --model and no --effort; when the host marks no default, stop and ask the owner, and never invent an agent id. This server never starts a worker and never writes a team file.",
 };
@@ -329,7 +319,7 @@ function enabledMembers(team: TeamFile): TeamFile["members"] {
  *
  * `agent`, `model`, `effort` and `instructions` never appear here. The two-stage reading is
  * the whole design of the tool surface: a lead that sees every member's model picks models
- * instead of reading guidance, which is what brief 216-218 forbids.
+ * instead of reading guidance.
  */
 export function listProfiles(team: TeamFile): ProfileListing {
   return {
@@ -338,10 +328,6 @@ export function listProfiles(team: TeamFile): ProfileListing {
     // A team made from the shipped preset names its lead nothing, so the listing calls the lead
     // by its role rather than printing a blank a lead would read as a gap to fill.
     lead: { name: team.lead.name ?? LEAD_NAME_FALLBACK },
-    // The mode is answered with the default applied because a lead that gets nothing writes no
-    // gate into its briefs; the flag beside it keeps the default from reading as the owner's choice.
-    projectMode: team.lead.defaults?.projectMode ?? PROJECT_MODE_DEFAULT,
-    projectModeDefaulted: team.lead.defaults?.projectMode === undefined,
     members: enabledMembers(team).map((member) => ({
       name: member.name,
       whenToUse: member.whenToUse,

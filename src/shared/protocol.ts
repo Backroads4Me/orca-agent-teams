@@ -13,7 +13,7 @@
 // open the panel. Agreement therefore comes from both surfaces consuming one answer, not from
 // both printing one string - two surfaces that share a sentence can still disagree about where
 // a person is standing, and this one did. The suites under `tests/` hold them to it.
-import type { ProjectMode, Selection, ValidationLayer } from "./schema.ts";
+import type { Selection, ValidationLayer } from "./schema.ts";
 // `TeamTargetOrigin` is a type-only import: the panel bundles this module, and the resolver it
 // names reads the disk through `node:fs`, which has no business in a renderer's bundle.
 import type { TeamTargetOrigin } from "./team-target.ts";
@@ -320,8 +320,6 @@ export type TeamStatusLead = {
    * and no surface may call the result installed or not.
    */
   dispatchSkill?: boolean;
-  /** The mode the file names, or absent when it names none; the default is the schema's to hold. */
-  projectMode?: ProjectMode;
 };
 
 /**

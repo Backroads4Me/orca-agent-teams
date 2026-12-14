@@ -34,11 +34,8 @@ import { nameKey, slotListed, slotValue } from "./slots.ts";
 import {
   DISPATCH_SKILL_DEFAULT,
   MEMBER_ENABLED_DEFAULT,
-  PROJECT_MODE_DEFAULT,
-  PROJECT_MODES,
   SELECTION_DEFAULT,
   SELECTIONS,
-  type ProjectMode,
   type Selection,
 } from "./defaults.ts";
 
@@ -67,11 +64,8 @@ const selectionSchema = z.enum(SELECTIONS);
 export {
   DISPATCH_SKILL_DEFAULT,
   MEMBER_ENABLED_DEFAULT,
-  PROJECT_MODE_DEFAULT,
-  PROJECT_MODES,
   SELECTION_DEFAULT,
   SELECTIONS,
-  type ProjectMode,
   type Selection,
 };
 /**
@@ -137,8 +131,6 @@ export const leadSchema = z
     instructions: z.string().optional(),
     /** Absent means `DISPATCH_SKILL_DEFAULT`, which a surface reads, never the read. */
     dispatchSkill: z.boolean().optional(),
-    /** Absent means `PROJECT_MODE_DEFAULT`, which a surface reads, never the read. */
-    defaults: z.object({ projectMode: z.enum(PROJECT_MODES) }).strict().optional(),
     // The lead runs as an Orca bot, and Orca's own bot settings choose its model and effort. The
     // keys are named so that a file carrying either one is told where the setting lives.
     model: z.never({ error: "the lead bot's model is set in Orca's bot settings, not in the team file" }).optional(),

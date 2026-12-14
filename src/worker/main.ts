@@ -769,7 +769,6 @@ function teamAnswerOf(loaded: ReadableTeamFile, origin: TeamTargetOrigin): TeamA
       // that reads it; rewriting it here would put a fact about the owner's machine in the
       // worker's mouth, which is how a field nobody installs came to be drawn as "not installed".
       ...(team.lead.dispatchSkill === undefined ? {} : { dispatchSkill: team.lead.dispatchSkill }),
-      ...(team.lead.defaults?.projectMode === undefined ? {} : { projectMode: team.lead.defaults.projectMode }),
     },
     members: team.members.map((member) => ({
       name: member.name,

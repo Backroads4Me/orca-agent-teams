@@ -302,7 +302,6 @@ export function viewerFixture(rendering: ViewerRendering): Record<string, unknow
     agent: "pi",
     instructions: "Plans the work, chooses the members and reports to the owner.",
     dispatchSkill: true,
-    defaults: { projectMode: "local-merge" },
     icon: "compass",
     color: "#abcdef",
   };
@@ -310,7 +309,6 @@ export function viewerFixture(rendering: ViewerRendering): Record<string, unknow
     delete profile.selection;
     delete profile.enabled;
     delete lead.dispatchSkill;
-    delete lead.defaults;
   }
   return {
     schemaVersion: 1,

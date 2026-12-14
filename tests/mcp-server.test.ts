@@ -383,6 +383,8 @@ test("list_profiles answers the choosing questions and none of the launch ones",
   const answers = await serve([INIT, call(2, "list_profiles")], { files: { team: validTeamText() } });
   const listing = toolValue(answers[1] ?? {}) as { team: string; lead: { name: string }; members: Record<string, unknown>[] };
   assert.equal(listing.team, "Test team");
+  assert.equal("projectMode" in listing, false);
+  assert.equal("projectModeDefaulted" in listing, false);
   assert.deepEqual(listing.lead, { name: "Lead" }, "the lead is named, and only named");
   assert.deepEqual(listing.members.map((member) => member.name), ["Engineer", "Reviewer"]);
   for (const member of listing.members) {
@@ -400,23 +402,6 @@ test("list_profiles answers the choosing questions and none of the launch ones",
   for (const leaked of forbidden) {
     assert.ok(!said.includes(leaked), `list_profiles leaked "${leaked}": ${said}`);
   }
-});
-
-test("list_profiles answers the team's project mode, and says whose answer it is", async () => {
-  // The mode is the gate every brief carries, so the lead may never guess at it. The file's own
-  // mode arrives when the file names one; the schema's default arrives flagged when it does not,
-  // because a bare `pr-only` would read as a ruling the owner made and nobody did.
-  const named = validTeam();
-  (named["lead"] as Record<string, unknown>)["defaults"] = { projectMode: "local-merge" };
-  const chosen = await serve([INIT, call(2, "list_profiles")], { files: { team: `${JSON.stringify(named)}\n` } });
-  const stated = toolValue(chosen[1] ?? {});
-  assert.equal(stated["projectMode"], "local-merge", "the mode the file names reaches the lead unchanged");
-  assert.equal(stated["projectModeDefaulted"], false, "a mode the owner wrote is never reported as the plugin's default");
-
-  const unheard = await serve([INIT, call(2, "list_profiles")], { files: { team: validTeamText() } });
-  const silent = toolValue(unheard[1] ?? {});
-  assert.equal(silent["projectMode"], "pr-only", "a file that names no mode still answers one, so every brief carries a gate");
-  assert.equal(silent["projectModeDefaulted"], true, "and the answer says that mode is the default, not the owner's ruling");
 });
 
 test("a disabled member is hidden from both tools", async () => {

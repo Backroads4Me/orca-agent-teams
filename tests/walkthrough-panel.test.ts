@@ -49,7 +49,7 @@ const TEAM: TeamAnswer = {
   team: "Reference",
   description: "A first team.",
   lead: "Lead",
-  leadProfile: { name: "Lead", bot: "orca/reference", agent: "pi", dispatchSkill: true, projectMode: "pr-only" },
+  leadProfile: { name: "Lead", bot: "orca/reference", agent: "pi", dispatchSkill: true },
   members: [{ name: "Writer", enabled: true, selection: "auto", whenToUse: WHEN_TO_USE, notFor: "", writes: true }],
   issues: [],
 };

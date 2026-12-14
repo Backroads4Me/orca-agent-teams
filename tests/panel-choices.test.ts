@@ -92,7 +92,6 @@ function teamAnswerFor(doc: Doc): TeamAnswer {
       bot: String(doc.lead["bot"] ?? ""),
       agent: String(doc.lead["agent"] ?? ""),
       dispatchSkill: true,
-      projectMode: "pr-only",
     },
     members: doc.members.map((member, index) => ({
       name: String(member["name"] ?? `Member ${String(index + 1)}`),

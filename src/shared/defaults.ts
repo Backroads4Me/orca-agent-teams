@@ -9,14 +9,8 @@
 //
 // The rule each of them encodes: a field the file does not carry has a default,
 // and it is the schema's place to say what that default is. A surface that turns the file's
-// silence into its own answer - `dispatchSkill` read as `false`, a mode read as some other mode -
+// silence into its own answer - `dispatchSkill` read as `false` -
 // is stating a fact about the owner's team that nobody established.
-
-/** The project modes a lead may ask for. */
-export const PROJECT_MODES = ["pr-only", "local-merge", "read-only"] as const;
-
-/** A lead's project mode, one of the three the schema admits. */
-export type ProjectMode = (typeof PROJECT_MODES)[number];
 
 /**
  * What `dispatchSkill` means when the file does not say: enabled (design part 2,
@@ -25,9 +19,6 @@ export type ProjectMode = (typeof PROJECT_MODES)[number];
  * this plugin looked and found none - which it did not do, and cannot.
  */
 export const DISPATCH_SKILL_DEFAULT = true;
-
-/** The mode the plugin runs in when the lead's `defaults` do not name one (design part 2). */
-export const PROJECT_MODE_DEFAULT: ProjectMode = "pr-only";
 
 /**
  * How a member may be chosen, the two tokens the schema admits. The literal lives here and

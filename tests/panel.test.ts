@@ -78,7 +78,7 @@ const CLEAN_TEAM: TeamAnswer = {
   team: "Delivery",
   description: "The team that ships this repository.",
   lead: "Coordinator",
-  leadProfile: { name: "Coordinator", bot: "orca/team-delivery", agent: "claude", dispatchSkill: true, projectMode: "pr-only" },
+  leadProfile: { name: "Coordinator", bot: "orca/team-delivery", agent: "claude", dispatchSkill: true },
   members: [
     { name: "Engineer", enabled: true, selection: "auto", whenToUse: "Writes the change and pushes the branch.", notFor: "", writes: true },
     { name: "Verifier", enabled: false, selection: "named-only", whenToUse: "Reads the diff.", notFor: "", writes: false },
@@ -94,7 +94,7 @@ const BROKEN_TEAM: TeamAnswer = {
   team: "Delivery",
   description: "The team that ships this repository.",
   lead: "Coordinator",
-  leadProfile: { name: "Coordinator", bot: "orca/team-delivery", agent: "claude", dispatchSkill: true, projectMode: "pr-only" },
+  leadProfile: { name: "Coordinator", bot: "orca/team-delivery", agent: "claude", dispatchSkill: true },
   members: [
     { name: "Engineer", enabled: true, selection: "auto", whenToUse: "", notFor: "", writes: true },
     { name: "Verifier", enabled: true, selection: "auto", whenToUse: "Reads the diff.", notFor: "", writes: false },
@@ -976,7 +976,7 @@ test("a fallback with no agent is drawn under Fix before installing, and the ins
     team: "Test team",
     description: "The team that ships this repository.",
     lead: "Lead",
-    leadProfile: { name: "Lead", bot: "lead-bot", agent: "pi", dispatchSkill: true, projectMode: "pr-only" },
+    leadProfile: { name: "Lead", bot: "lead-bot", agent: "pi", dispatchSkill: true },
     members: [
       { name: "Engineer", enabled: true, selection: "auto", whenToUse: "Writes the change, runs the tests and pushes the branch.", notFor: "", writes: true },
       { name: "Reviewer", enabled: true, selection: "auto", whenToUse: "Reads the whole diff line by line and reports what it finds.", notFor: "", writes: false },

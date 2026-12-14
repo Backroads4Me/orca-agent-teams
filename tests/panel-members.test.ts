@@ -92,7 +92,7 @@ function teamAnswerFor(doc: Doc): TeamAnswer {
     team: doc.team.name,
     description: doc.team.description ?? "",
     lead: doc.lead.name,
-    leadProfile: { name: doc.lead.name, bot: doc.lead.bot, agent: doc.lead.agent, dispatchSkill: true, projectMode: "pr-only" },
+    leadProfile: { name: doc.lead.name, bot: doc.lead.bot, agent: doc.lead.agent, dispatchSkill: true },
     members: doc.members.map((member, index) => ({
       name: member.name,
       enabled: member.enabled ?? true,

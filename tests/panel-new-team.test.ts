@@ -116,7 +116,7 @@ function teamAnswerFor(doc: unknown, path: string): TeamAnswer {
     team: textOf(team, "name"),
     description: textOf(team, "description"),
     lead: textOf(lead, "name"),
-    leadProfile: { name: textOf(lead, "name"), bot: textOf(lead, "bot"), agent: textOf(lead, "agent"), dispatchSkill: true, projectMode: "pr-only" },
+    leadProfile: { name: textOf(lead, "name"), bot: textOf(lead, "bot"), agent: textOf(lead, "agent"), dispatchSkill: true },
     members: members.map((member, index) => ({
       name: textOf(member, "name"),
       enabled: member["enabled"] !== false,

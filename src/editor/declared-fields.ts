@@ -9,9 +9,9 @@
 // reporting that as a key nobody wrote would describe a file the person never wrote.
 //
 // A fourth rendering belongs to the schema and not to the file. Where a key is optional
-// because the schema decides its meaning - `enabled`, `selection`, `dispatchSkill`,
-// `defaults.projectMode` - the field is printed with that decision named and labelled as
-// the default, taken from `src/shared/defaults.ts`. Silence is never turned into a value
+// because the schema decides its meaning - `enabled`, `selection`, `dispatchSkill` - the
+// field is printed with that decision named and labelled as the default, taken from
+// `src/shared/defaults.ts`. Silence is never turned into a value
 // on its own: that is the mutation that read a lead's silence about `dispatchSkill` as a
 // person's `false`, and it is why an absent `selection` may not print `auto` bare.
 //
@@ -27,7 +27,6 @@ import {
   MEMBER_ENABLED_DEFAULT,
   MEMBER_PINNED_DEFAULT,
   NOT_SAID,
-  PROJECT_MODE_DEFAULT,
   SELECTION_DEFAULT,
   defaultedText,
 } from "../shared/defaults.ts";
@@ -55,11 +54,6 @@ export type FieldSpec = {
   /** The words a boolean prints, when `true` and `false` do not read as the field's own meaning. */
   words?: { on: string; off: string };
   /**
-   * The entry holding the key, when the schema nests it: `defaults.projectMode` lives under
-   * `defaults`, and a missing `defaults` is the same silence as a missing `projectMode`.
-   */
-  parent?: string;
-  /**
    * What the schema decides for this field when the file does not say, in the words this
    * surface prints. Built from one constant in `defaults.ts` by `defaulted` below; a field
    * with no default prints `NOT_SAID` when the key is absent.
@@ -69,15 +63,6 @@ export type FieldSpec = {
 
 /** The one sentence a defaulted field prints when the file is silent about it. */
 const defaulted = defaultedText;
-
-/** The entry that holds a field's key: the entry itself, or the object its `parent` names. */
-function holder(entry: Record<string, unknown>, spec: FieldSpec): Record<string, unknown> {
-  if (spec.parent === undefined) return entry;
-  const parent = entry[spec.parent];
-  return parent !== null && typeof parent === "object" && !Array.isArray(parent)
-    ? (parent as Record<string, unknown>)
-    : {};
-}
 
 /** A value the schema would refuse, printed as the file holds it. */
 function asBytes(value: unknown): string {
@@ -128,9 +113,8 @@ export const TEAM_FIELDS: readonly FieldSpec[] = [
  * key's presence is the file's own fact and `in` is the only test that gets it right.
  */
 export function declaredText(entry: Record<string, unknown>, spec: FieldSpec): string {
-  const holder_ = holder(entry, spec);
-  if (!(spec.key in holder_)) return spec.defaultText ?? NOT_SAID;
-  const value = holder_[spec.key];
+  if (!(spec.key in entry)) return spec.defaultText ?? NOT_SAID;
+  const value = entry[spec.key];
   if (spec.kind === "boolean") return booleanValue(value, spec.words);
   if (spec.kind === "paths") return pathsValue(value);
   if (spec.kind === "fallback") return fallbackValue(value);
@@ -161,7 +145,6 @@ export const LEAD_FIELDS: readonly FieldSpec[] = [
   { key: "agent", label: "Agent", kind: "text" },
   { key: "instructions", label: "Instructions", kind: "text" },
   { key: "dispatchSkill", label: "Dispatch skill", kind: "boolean", words: { on: "enabled", off: "disabled" }, defaultText: defaulted(DISPATCH_SKILL_DEFAULT) },
-  { key: "projectMode", label: "Project mode", kind: "text", parent: "defaults", defaultText: defaulted(PROJECT_MODE_DEFAULT) },
   { key: "icon", label: "Icon", kind: "text" },
   { key: "color", label: "Color", kind: "text" },
 ];

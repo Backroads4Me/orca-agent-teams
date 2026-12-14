@@ -39,7 +39,7 @@ import { badgeFor, teamStatus } from "../src/editor/team-status.ts";
 import { BUTTON_STYLE_ATTRIBUTE, FRAME_BUTTON_STYLES } from "../src/shared/button-theme.ts";
 import { createTeamViewer } from "../src/editor/team-viewer.ts";
 import { gateIssues, leadSchema, memberSchema, type HostFacts, type Member, type TeamFile } from "../src/shared/schema.ts";
-import { DISPATCH_SKILL_DEFAULT, MEMBER_ENABLED_DEFAULT, NOT_SAID, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
+import { DISPATCH_SKILL_DEFAULT, MEMBER_ENABLED_DEFAULT, NOT_SAID, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
 import { TEAM_FILE_ENVIRONMENT_VARIABLE, nodeReadFs } from "../src/shared/team-target.ts";
 import { teamAnswer } from "../src/worker/main.ts";
 import type { EditorContent, EditorSession, EditorSessionOptions, OrcaFrameApi } from "orca/frame";
@@ -864,7 +864,6 @@ test("the viewer draws the lead, then one row per member with the slots it choos
         Agent: "pi",
         Instructions: NOT_SAID,
         "Dispatch skill": `enabled (the default: ${NOT_SAID})`,
-        "Project mode": `pr-only (the default: ${NOT_SAID})`,
         Icon: NOT_SAID,
         Color: NOT_SAID,
       });
@@ -1059,10 +1058,9 @@ test("the frame prints every field the schemas declare, and no field they do not
   // than as a field, which is why it is expected here and absent from both lists.
   const declared = (shape: Record<string, unknown>, omit: readonly string[]): string[] =>
     Object.keys(shape)
-      .filter((key) => !omit.includes(key))
-      .map((key) => (key === "defaults" ? "defaults.projectMode" : key));
+      .filter((key) => !omit.includes(key));
   const drawn = (fields: readonly FieldSpec[]): string[] =>
-    fields.map((field) => (field.parent === undefined ? field.key : `${field.parent}.${field.key}`));
+    fields.map((field) => field.key);
   const memberShape = (memberSchema as unknown as { shape: Record<string, unknown> }).shape;
   const leadShape = (leadSchema as unknown as { shape: Record<string, unknown> }).shape;
   assert.deepEqual(
@@ -1768,11 +1766,6 @@ test("the defaults the frame prints are the ones the plugin applies", async () =
       leadFields["Dispatch skill"],
       `${DISPATCH_SKILL_DEFAULT ? "enabled" : "disabled"} (the default: ${NOT_SAID})`,
       "so the frame names the schema's default and says where it came from",
-    );
-    assert.equal(answer.leadProfile.projectMode, undefined, "and the same for the project mode");
-    assert.equal(
-      leadFields["Project mode"],
-      `${PROJECT_MODE_DEFAULT} (the default: ${NOT_SAID})`,
     );
     assert.equal(MEMBER_ENABLED_DEFAULT, true, "the enabled default is the schema's, not the frame's");
   } finally {

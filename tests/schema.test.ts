@@ -393,7 +393,6 @@ test("every object refuses an unrecognized key, addressed at the key", () => {
     { label: "team file", patch: (t) => { t.stray = 1; }, path: "stray" },
     { label: "team info", patch: (t) => { (t.team as Loose).stray = 1; }, path: "team.stray" },
     { label: "lead", patch: (t) => { (t.lead as Loose).stray = 1; }, path: "lead.stray" },
-    { label: "lead defaults", patch: (t) => { (t.lead as Loose).defaults = { projectMode: "pr-only", stray: 1 }; }, path: "lead.defaults.stray" },
     { label: "member", patch: (t) => { ((t.members as Loose[])[0] as Loose).stray = 1; }, path: "members.0.stray" },
     { label: "preset", patch: (t) => { t.preset = { id: "x", name: "X", stray: 1 }; }, path: "preset.stray" },
     { label: "member fallback", patch: (t) => { (t.members as Loose[])[1].fallback = { agent: "pi", when: "Busy.", stray: 1 }; }, path: "members.1.fallback.stray" },
@@ -404,6 +403,12 @@ test("every object refuses an unrecognized key, addressed at the key", () => {
     each.patch(raw(team));
     assert.match(issueAt(validateTeam(team, host()), each.path).message, /unrecognized key/, each.label);
   }
+});
+
+test("a lead.defaults object is refused at lead.defaults", () => {
+  const team = base();
+  (team.lead as Loose).defaults = { projectMode: "pr-only" };
+  assert.match(issueAt(validateTeam(team, host()), "lead.defaults").message, /unrecognized key/);
 });
 
 test("a required field that is missing is reported at its own path, and the lead's agent is not required", () => {
@@ -857,17 +862,6 @@ test("an enabled auto member stays available to the lead while a named-only one 
   noneAuto.members = [{ ...architect(), selection: "named-only" }];
   noneAuto.fallbacks = [];
   assert.ok(paths(validateTeam(noneAuto, host())).includes("members"), "with no auto member the team has no one to dispatch to");
-});
-
-test("the lead's project mode is one of the three the host has, and no fourth", () => {
-  for (const projectMode of ["pr-only", "local-merge", "read-only"] as const) {
-    const team = base();
-    team.lead.defaults = { projectMode };
-    assertClean(validateTeam(team, host()), `projectMode ${projectMode}`);
-  }
-  const team = base();
-  (team.lead as Loose).defaults = { projectMode: "everything" };
-  assert.ok(paths(validateTeam(team, host())).includes("lead.defaults.projectMode"), "a mode the host does not have is refused");
 });
 
 test("a model that takes no effort at all is said so, rather than as an empty list", () => {

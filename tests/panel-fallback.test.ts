@@ -113,7 +113,6 @@ function teamAnswerFor(doc: unknown): TeamAnswer {
       bot: typeof lead["bot"] === "string" ? lead["bot"] : "",
       agent: typeof lead["agent"] === "string" ? lead["agent"] : "",
       dispatchSkill: true,
-      projectMode: "pr-only",
     },
     members: members.map((member, index) => ({
       name: typeof member["name"] === "string" ? member["name"] : `Member ${String(index + 1)}`,
