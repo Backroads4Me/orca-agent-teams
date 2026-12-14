@@ -45,6 +45,11 @@ Silence or `unverifiable` liveness proves neither exit nor failure. If a `live` 
 much longer than expected, send it a request for its progress and done-check status rather than
 starting another attempt while it is open.
 
+Before you count an attempt as failed, read `worker-show --json`. When `observation.agentWait`
+is set, the worker is parked on a prompt only a person can answer: tell the owner what it waits
+on, with the evidence Orca gives, and do not count the attempt or start another. `null` means Orca
+found no wait; an absent field means it does not know, never that the worker is not waiting.
+
 ## Brief
 
 Give each worker a self-contained brief with:
