@@ -1060,9 +1060,8 @@ test("a member added to the draft stays across a refresh of the same bytes and i
   try {
     await refresh(view);
     const atRest = new Set(drawn(view));
-    assert.equal(panel.addMember(), 2, "the new member comes after the file's two");
-    await view.settled();
     await showTab(view, "members");
+    await view.press({ type: "Button", text: "Add member" });
     // The member a person just asked for is the one on screen, because it is the one with nothing
     // filled in: the picker offers it and its fields are the editor's.
     assert.deepEqual(

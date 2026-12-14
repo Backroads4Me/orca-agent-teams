@@ -415,16 +415,20 @@ test("every problem the worker reported is on the screen", async () => {
 });
 
 test("what this host could not answer is listed, and counted as no problem", async () => {
-  const view = await openPanel(answers({ [TEAM_STATUS_REQUEST]: BROKEN_TEAM }));
+  const held = BROKEN_TEAM.issues.find((entry) => entry.layer === "unverified");
+  assert.ok(held, "the test team has an unanswered host rule");
+  const heldTeam: TeamAnswer = {
+    ...BROKEN_TEAM,
+    issues: [...BROKEN_TEAM.issues, { ...held, path: "members.1.model" }],
+  };
+  const view = await openPanel(answers({ [TEAM_STATUS_REQUEST]: heldTeam }));
   try {
-    const held = BROKEN_TEAM.issues.filter((entry) => entry.layer === "unverified");
     assert.ok(
-      drawn(view).includes(`Couldn't check ${String(held.length)} ${held.length === 1 ? "setting" : "settings"} on this computer`),
+      drawn(view).includes("Couldn't check 2 settings on this computer"),
       "one line says how many settings this host could not check",
     );
-    for (const { cause, count } of panel.heldCauses(held)) {
-      assert.ok(drawn(view).includes(`${cause} (${String(count)})`), `each cause is named once with its count: ${cause}`);
-    }
+    const causeLine = `${held.message} (2)`;
+    assert.equal(drawn(view).filter((line) => line === causeLine).length, 1, "the screen names the shared reason once with the number of settings it holds");
     assert.ok(
       drawn(view).some((text) => text.includes("counted as no problem")),
       "and it says so, rather than leaving a person to work out which lines matter",
@@ -621,6 +625,49 @@ test("the panel asks nothing Orca would refuse, and drops no props", async () =>
     } finally {
       await view.unmount();
     }
+  }
+});
+
+test("while the team-status request is pending, the body says Asking the worker", async () => {
+  let answer!: (team: TeamAnswer) => void;
+  let markRequested!: () => void;
+  const pending = new Promise<TeamAnswer>((resolve) => {
+    answer = resolve;
+  });
+  const requested = new Promise<void>((resolve) => {
+    markRequested = resolve;
+  });
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: answers({
+        [TEAM_STATUS_REQUEST]: () => {
+          markRequested();
+          return pending;
+        },
+        [NEW_TEAM_PREVIEW_REQUEST]: {
+          presets: [{ id: "dev-team", name: "Dev Team", description: "A crew that ships one repository." }],
+        } satisfies NewTeamPreview,
+      }),
+    }),
+    persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: CHECKED_TEAM } },
+  });
+  try {
+    await view.settled();
+    await view.type({ type: "Input", label: "Team file" }, CHECKED_TEAM, { replace: true });
+    const opening = view.press({ type: "Button", text: "Open" });
+    await requested;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.ok(
+      drawn(view).includes("Asking the worker"),
+      `the body says it is waiting for the answer; it drew ${drawn(view).join(" | ")}`,
+    );
+    answer(CLEAN_TEAM);
+    await opening;
+    await view.settled();
+  } finally {
+    answer(CLEAN_TEAM);
+    await view.settled();
+    await view.unmount();
   }
 });
 

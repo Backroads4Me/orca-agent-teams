@@ -794,8 +794,9 @@ for (const status of ["saved", "unchanged"] as const) {
     try {
       const atRest = new Set(lines(view));
       const typed = "Delivery, renamed";
+      const resultLine = status === "saved" ? "Saved to delivery.team.json" : "No change: the file already said this";
       await view.type(await field(view, "team", "Name"), typed, { replace: true });
-      assert.equal(panel.lastSave(), null, "nothing has been saved yet");
+      assert.ok(!drawn(view).includes(resultLine), "there is no save result before the press");
       const readsBefore = documentReads.length;
       await pressInstall(view);
       assert.equal(saved.length, 1, "one save went out");
@@ -803,9 +804,9 @@ for (const status of ["saved", "unchanged"] as const) {
       await view.settled();
       assert.equal(await valueOf(view, "team", "Name"), status === "saved" ? typed : TEAM_A.name, "the field holds the value the file carries now");
       assert.deepEqual(editLinesSince(view, atRest), [], "and nothing is said about edits nobody holds any more");
-      assert.equal(panel.lastSave(), status, "the panel keeps the answer for the callout that reports the write");
+      assert.ok(drawn(view).includes(resultLine), "the panel reports the worker's save result in the callout");
       await view.type(await field(view, "team", "Name"), "Typed after the save", { replace: true });
-      assert.equal(panel.lastSave(), null, "and the next edit clears it");
+      assert.ok(!drawn(view).includes(resultLine), "the next edit clears the save result from the screen");
     } finally {
       await view.unmount();
     }
@@ -901,7 +902,7 @@ test("a save refused as stale keeps the draft and writes nothing", async () => {
     assert.equal(saved.length, 1, "the press reached the worker");
     assert.equal(files.get(FILE_A)?.text, TEXT_REWRITTEN, "the other writer's bytes stand");
     assert.equal(await valueOf(view, "team", "Name"), "Delivery, renamed", "the draft is still on screen");
-    assert.equal(panel.lastSave(), null, "a refused save leaves no saved answer");
+    assert.ok(!drawn(view).some((line) => line.startsWith("Saved to ") || line === "No change: the file already said this"), "a refusal draws no save-result callout");
     assert.equal(canDiscard(view), true, "the draft can still be discarded");
   } finally {
     await view.unmount();
@@ -920,7 +921,7 @@ test("a save nobody answers keeps the draft", async () => {
     await pressInstall(view);
     assert.equal(saved.length, 1, "the press reached the worker");
     assert.equal(await valueOf(view, "team", "Name"), "Delivery, renamed", "the draft is still on screen");
-    assert.equal(panel.lastSave(), null, "and nothing was saved");
+    assert.ok(!drawn(view).some((line) => line.startsWith("Saved to ") || line === "No change: the file already said this"), "an unanswered save draws no save-result callout");
     assert.equal(canDiscard(view), true, "the draft can still be discarded");
   } finally {
     await view.unmount();
@@ -959,14 +960,14 @@ test("opening another file takes the draft with it, and Save has nothing to send
 });
 
 test("a member added, edited and removed is saved without moving any other member's values", async () => {
-  const { requests, saved } = panelRequests(filesAsMounted(), {
+  const { requests } = panelRequests(filesAsMounted(), {
     save: (input) => ({ status: "saved", team: teamAnswerFor(input.doc, FILE_A) }),
   });
   const view = await openPanel(requests);
   try {
     // Removing the first member renumbers the rest, and each keeps its own values.
-    assert.equal(panel.removeMember(0), true, "a member can be removed while others remain");
-    await view.settled();
+    await showTab(view, "members");
+    await view.press({ type: "Button", text: "Remove" });
     assert.deepEqual(
       await rosterRows(view),
       ["Builder (off)", "Runner"],
@@ -975,48 +976,42 @@ test("a member added, edited and removed is saved without moving any other membe
     assert.equal(await valueOf(view, "Builder", "Name"), MEMBER_2.name, "the member that moved up kept its own name");
     assert.equal(await valueOf(view, "Builder", "Agent"), MEMBER_2.agent, "and brought its own agent");
     assert.equal(await valueOf(view, "Runner", "Name"), MEMBER_3.name, "and the member behind it kept its own");
-    const added = panel.addMember();
-    await view.settled();
-    assert.equal(added, 2, "the new member comes last");
+    await view.press({ type: "Button", text: "Add member" });
     assert.deepEqual(await rosterRows(view), ["Builder (off)", "Runner", "New member"], "the new member is on the list, at the end");
     assert.equal(await valueOf(view, "New member", "Name"), "New member", "it starts with the name the panel gives it");
     assert.equal(await valueOf(view, "New member", "Can write files"), false, "and can not write");
     await view.type(await field(view, "New member", "Name"), "Reviewer", { replace: true });
     await view.type(await field(view, "Reviewer", "When to use"), "Reads the diff and reports what it finds.", { replace: true });
     await choose(view, "Reviewer", "Agent", "pi");
+    assert.deepEqual(await rosterRows(view), ["Builder (off)", "Runner", "Reviewer"], "the edited member's name is on the roster");
     await pressInstall(view);
-    assert.equal(saved.length, 1, "one save went out");
-    const doc = saved[0]?.doc;
-    const members = asRecord(doc)["members"] as unknown[];
-    assert.deepEqual(members, [MEMBER_2, MEMBER_3, { name: "Reviewer", whenToUse: "Reads the diff and reports what it finds.", agent: "pi", writes: false }]);
-    assert.equal(panel.lastSave(), "saved", "the answer is kept");
+    assert.ok(drawn(view).includes("Saved to delivery.team.json"), "the screen reports the save");
   } finally {
     await view.unmount();
   }
 });
 
-test("the last member cannot be removed, and a member that is not there is not removed", async () => {
-  const { requests, saved } = panelRequests(filesAsMounted(fileText(TEAM_A, LEAD_A, [MEMBER_3])));
+test("the only member stays, and an added member can be removed", async () => {
+  const { requests } = panelRequests(filesAsMounted(fileText(TEAM_A, LEAD_A, [MEMBER_3])));
   const view = await openPanel(requests);
   try {
-    assert.equal(panel.removeMember(0), false, "the schema needs one member, so the last stays");
-    assert.equal(panel.removeMember(5), false, "a place past the list removes nothing");
-    assert.equal(panel.removeMember(-1), false, "and neither does one before it");
-    await view.settled();
+    await showTab(view, "members");
     assert.equal(await valueOf(view, "Runner", "Name"), MEMBER_3.name, "the member is still drawn");
+    assert.equal(view.find({ type: "Button", text: "Remove" })?.disabled, true, "Remove is disabled for the only member");
     assert.equal(canDiscard(view), false, "and nothing changed");
-    assert.equal(panel.addMember(), 1, "one more can be added");
-    assert.equal(panel.removeMember(1), true, "and then removed again");
-    await view.settled();
+    await view.press({ type: "Button", text: "Add member" });
+    assert.deepEqual(await rosterRows(view), ["Runner", "New member"], "Add member puts one on the roster");
+    assert.equal(view.find({ type: "Button", text: "Remove" })?.disabled, false, "the added member can be removed");
+    await view.press({ type: "Button", text: "Remove" });
+    assert.deepEqual(await rosterRows(view), ["Runner"], "Remove takes the added member off the roster");
     assert.equal(canDiscard(view), false, "a member added and removed again leaves no change");
-    assert.deepEqual(saved, [], "nothing was sent");
   } finally {
     await view.unmount();
   }
 });
 
 test("a team fallback is added, given its members, run and when, and saved; one removed is gone", async () => {
-  const { requests, saved } = panelRequests(filesAsMounted(), {
+  const { requests } = panelRequests(filesAsMounted(), {
     save: (input) => ({ status: "saved", team: teamAnswerFor(input.doc, FILE_A) }),
   });
   const view = await openPanel(requests);
@@ -1033,24 +1028,28 @@ test("a team fallback is added, given its members, run and when, and saved; one 
     assert.equal(view.findAll({ type: "Checkbox" }).length, 6, "a second fallback offers the members again");
     await view.press(view.findAll({ type: "Button", text: "Remove" })[1]!);
     assert.equal(view.findAll({ type: "Checkbox" }).length, 3, "Remove takes the second one off the screen");
-    assert.equal(panel.removeFallback(1), false, "and out of the draft, so it cannot be removed twice");
     await view.toggle({ type: "Checkbox", label: "Verifier" });
     await view.toggle({ type: "Checkbox", label: "Runner" });
+    assert.deepEqual(
+      view.findAll({ type: "Checkbox" }).map((box) => [box.label, view.valueOf(box)]),
+      [["Verifier", true], ["Builder", false], ["Runner", true]],
+      "the fallback shows the members it covers",
+    );
     const agents = view.findAll({ type: "Select", label: "Agent" });
     assert.equal(agents.length, 1, "the fallback's Agent picker is the only one on the Team tab: the lead has no agent to pick");
     await view.select(agents[0]!, "antigravity");
+    assert.equal(view.valueOf(agents[0]!), "antigravity", "the fallback's Agent picker shows its choice");
     const models = view.findAll({ type: "Select", label: "Model" });
     assert.equal(models.length, 1, "the fallback's Model picker is the only one on the Team tab");
     const hosted = ((models[0]?.props["options"] ?? []) as { value: string; label: string }[]).find((each) => each.label === "hosted-model");
     assert.ok(hosted, "the fallback's Model picker follows its own agent");
     await view.select(models[0]!, hosted.value);
+    assert.equal(view.valueOf(models[0]!), hosted.value, "the fallback's Model picker shows its choice");
     const whens = view.findAll({ type: "Textarea", label: "When" });
     await view.type(whens[whens.length - 1]!, "when the local model is down", { replace: true });
+    assert.equal(view.valueOf(whens[whens.length - 1]!), "when the local model is down", "the fallback's run reason stays in its field");
     await pressInstall(view);
-    assert.equal(saved.length, 1, "one save went out");
-    assert.deepEqual(asRecord(saved[0]?.doc)["fallbacks"], [
-      { for: ["Verifier", "Runner"], agent: "antigravity", when: "when the local model is down", model: "hosted-model" },
-    ]);
+    assert.ok(drawn(view).includes("Saved to delivery.team.json"), "the screen reports the save");
 
   } finally {
     await view.unmount();

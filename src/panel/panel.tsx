@@ -108,7 +108,7 @@ import {
 } from "../shared/protocol.ts";
 import { TEAM_FILE_SUFFIX, teamFileName } from "../shared/paths.ts";
 import { PRIMARY_BUTTON, REMOVE_BUTTON, SECONDARY_BUTTON } from "../shared/button-theme.ts";
-
+import { MAX_PROP, MAX_TEXT, clip, clipProp, cut } from "./panel-text.ts";
 import {
   appendFallback,
   applyEdit,
@@ -290,41 +290,11 @@ const recentTeamFiles = atom<string[]>(RECENT_TEAM_FILES_KEY, [], { persist: "pl
 let signal: AbortSignal | undefined;
 
 /**
- * Two host limits, two different failures, both reached only by a person typing a long value
- * into a team file. Orca validates a control's props by shape, and the two shapes it uses have
- * two ceilings. A label-shaped prop - a label, a placeholder, an option, a row's key - carries
- * 1,024 characters, and it fails worse than it looks: an oversized prop is not dropped on its
- * own, so a whole set of rows can go and Orca draws a placeholder in their place, and an
- * oversized ListItem key refuses the render outright. A text-shaped prop - a Textarea's `value`,
- * `defaultValue` and `maxLength` - and a text child carry the 16 KiB one text may hold; a text
- * node over that limit refuses the whole render ("text is too long"), so every text child is
- * clipped here at 3000 characters, which is under the limit even where one character costs four
- * bytes. So label-shaped props - cells, labels, keys, titles, descriptions - go through
- * `clipProp`, a prompt box reaches to `MAX_PROMPT`, and nothing may assume a length it did not
- * measure.
- */
-const MAX_TEXT = 3_000;
-const MAX_PROP = 1_024;
-/**
  * The ceiling on a Role prompt box. Orca lets a Textarea's `value`, `defaultValue` and
  * `maxLength` carry the 16 KiB one text may hold, which is the room a full SOUL-length prompt
  * needs, so a prompt box keeps all of it. Every other prop stays inside `MAX_PROP`.
  */
 const MAX_PROMPT = 16 * 1_024;
-
-function cut(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
-}
-
-/** A text child: 3,000 characters, under the 16 KiB a node may carry. */
-function clip(text: string): string {
-  return cut(text, MAX_TEXT);
-}
-
-/** A prop the host validates: 1,024 characters, or Orca discards more than the one string. */
-function clipProp(text: string): string {
-  return cut(text, MAX_PROP);
-}
 
 /**
  * Keys for rows the panel draws out of a team file. Positional on purpose: none of these rows
@@ -441,7 +411,7 @@ function clearActionErrors(): void {
  * a press. The file is untouched; the fields show what it says, and the refusal of the save that
  * was not made goes with the change it refused.
  */
-export function discardDraft(): void {
+function discardDraft(): void {
   // Every line about a press goes, whether or not there is a draft to put back: a request nobody
   // answered left a line behind and no change, and this is the press that puts the screen back.
   clearActionErrors();
@@ -453,11 +423,6 @@ export function discardDraft(): void {
   set(openEnded, []);
   const members = opened.state === "document" ? read(draft)?.doc["members"] : undefined;
   if (Array.isArray(members)) set(member, Math.max(0, Math.min(read(member), members.length - 1)));
-}
-
-/** What the last save did, for the callout that reports it; nothing before a save and after the next edit. */
-export function lastSave(): "saved" | "unchanged" | null {
-  return read(saveResult);
 }
 
 /**
@@ -485,7 +450,7 @@ function editDraft(change: (doc: Record<string, unknown>, origin: (number | null
  * name and a sentence to write next, and making them find the new member in the picker first would
  * be a second press for what their first press already said.
  */
-export function addMember(): number | null {
+function addMember(): number | null {
   let at: number | null = null;
   editDraft((doc, origin) => {
     const members = doc["members"];
@@ -506,11 +471,11 @@ export function addMember(): number | null {
  * What is left of the list then decides who is edited: the member that stood below takes its place in
  * the picker, and a member taken off the end leaves the tab on the list's last member.
  */
-export function removeMember(index: number): boolean {
+function removeMember(index: number): boolean {
   let left = 0;
   const removed = editDraft((doc, origin) => {
     const members = doc["members"];
-    if (!Array.isArray(members) || members.length <= 1 || !Number.isInteger(index) || index < 0 || index >= members.length) return false;
+    if (!Array.isArray(members) || members.length <= 1) return false;
     members.splice(index, 1);
     origin.splice(index, 1);
     left = members.length;
@@ -523,7 +488,7 @@ export function removeMember(index: number): boolean {
 
 /** Put a new team-level fallback on the end of the draft's list. Gives its place, or nothing when the
  *  file holds a `fallbacks` key that is not a list. */
-export function addFallback(): number | null {
+function addFallback(): number | null {
   let at: number | null = null;
   editDraft((doc) => {
     at = appendFallback(doc);
@@ -533,12 +498,12 @@ export function addFallback(): number | null {
 }
 
 /** Take the team-level fallback at `index` out of the draft. */
-export function removeFallback(index: number): boolean {
+function removeFallback(index: number): boolean {
   return editDraft((doc) => deleteFallback(doc, index));
 }
 
 /** Tick or untick one member in the `for` of the team-level fallback at `index`. */
-export function coverFallback(index: number, name: string, covered: boolean): boolean {
+function coverFallback(index: number, name: string, covered: boolean): boolean {
   return editDraft((doc) => setFallbackCover(doc, index, name, covered));
 }
 
@@ -1153,7 +1118,7 @@ function heldEntries(held: readonly TeamStatusIssue[]): OrcaNode {
 }
 
 /** The distinct causes of held entries, in first-seen order, each with how many entries it holds. */
-export function heldCauses(held: readonly TeamStatusIssue[]): { cause: string; count: number }[] {
+function heldCauses(held: readonly TeamStatusIssue[]): { cause: string; count: number }[] {
   const counts = new Map<string, number>();
   for (const issue of held) {
     const cause = issue.message.replace(/^could not check on this host: /, "");
@@ -1551,7 +1516,7 @@ function bodySlot(): OrcaNode {
   const team = answer.state === "team" ? answer : null;
   return (
     <Stack gap="md">
-      {team === null ? stateMessage(answer) : missingDocument()}
+      {team === null ? (answer.state === "unchecked" ? <Asking /> : stateMessage(answer)) : missingDocument()}
       <Tabs label="Team" value={read(tab)} onChange={(next) => set(tab, next)}>
         <Tab value={TAB_TEAM} label="Team">
           <TeamTab />
@@ -1572,10 +1537,8 @@ function bodySlot(): OrcaNode {
  * lines come from the worker, and a refusal says what it did to the file in the worker's own words;
  * no branch here chooses a cause the answer did not hand over.
  */
-function stateMessage(answer: TeamAnswer): OrcaNode {
+function stateMessage(answer: Exclude<TeamAnswer, { state: "unchecked" }>): OrcaNode {
   switch (answer.state) {
-    case "unchecked":
-      return <NotCheckedYet />;
     case "none":
       return <NoTeamFile />;
     case "unlistable":
@@ -2212,11 +2175,6 @@ function NoAnswer(): OrcaNode {
       icon="bot"
     />
   );
-}
-
-/** The worker has not finished its first check, so it has said nothing about any file. */
-function NotCheckedYet(): OrcaNode {
-  return <EmptyState title="The first check has not finished" description="The worker has not yet said which team file the plugin resolves, so this panel has nothing to draw about it." icon="bot" />;
 }
 
 /**

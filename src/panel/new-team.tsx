@@ -56,6 +56,7 @@ import {
 } from "../shared/protocol.ts";
 import { ORCA_ROOT_DIR_NAME, emptyNameRefusal, fullPathRefusal, teamFileSuffixRefusal, typedTeamFile, type PathRoots } from "../shared/paths.ts";
 import { SECONDARY_BUTTON } from "../shared/button-theme.ts";
+import { MAX_PROP, clip, clipProp } from "./panel-text.ts";
 
 /**
  * The panel's own request helper, handed down so a failure is named by the request that failed.
@@ -71,19 +72,6 @@ export type NewTeamSectionProps = {
   /** Aim the panel at this file the way a press of Open does. */
   openFile: (path: string) => void;
 };
-
-// The two host limits, the same ones `src/panel/panel.tsx` holds for the rest of the screen: a text
-// child over 16 KiB refuses the whole render, and a string carried as a prop has a far tighter
-// limit, past which Orca discards more than the one string. Every value this section draws comes from
-// the worker's answer, so none of them has a length this file measured.
-const MAX_TEXT = 3_000;
-const MAX_PROP = 1_024;
-
-const cut = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
-/** A text child. */
-const clip = (text: string): string => cut(text, MAX_TEXT);
-/** A prop the host validates: labels, options, titles, descriptions. */
-const clipProp = (text: string): string => cut(text, MAX_PROP);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
