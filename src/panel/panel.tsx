@@ -284,6 +284,12 @@ const target = atom<TeamRequestTarget | undefined>(undefined);
 const startingTeam = atom(true);
 const startChoice = atom("");
 let startListingVersion = 0;
+/**
+ * The run of `load` whose answers the screen still wants. A later run, or a press that leaves the
+ * file behind, moves it on, so an answer that arrives late for a file nobody is reading any more
+ * is dropped rather than drawn.
+ */
+let loadVersion = 0;
 /** Legacy storage keys are cleared when the panel opens. */
 export const OPENED_TEAM_FILE_KEY = "openedTeamFile";
 const openedTeamFile = atom<string>(OPENED_TEAM_FILE_KEY, "", { persist: "plugin" });
@@ -517,6 +523,8 @@ async function load(): Promise<void> {
   // to hold as each of them happened to fire. Wrapped once here,
   // because a request asks for a target as a field of its input and not as the input itself.
   const aimed = requested();
+  const run = ++loadVersion;
+  const current = () => run === loadVersion;
   // An aim is part of the question, so asking again with one is asking the same question again:
   // the lines naming a request that failed are about a request now retried, and whatever still
   // fails re-adds its own line as it fails.
@@ -544,37 +552,40 @@ async function load(): Promise<void> {
   })();
   try {
     await Promise.all([
-      ask(STATUS_REQUEST, () => plugin.request(STATUS_REQUEST, aimed, options()), (next) => set(status, next)),
-      ask(TEAM_LIST_REQUEST, () => plugin.request(TEAM_LIST_REQUEST, aimed, options()), (next) => set(listing, next)),
-      ask(TEAM_STATUS_REQUEST, () => plugin.request(TEAM_STATUS_REQUEST, aimed, options()), (next) => set(detail, next)),
-      ask(TEAM_DOCUMENT_REQUEST, () => plugin.request(TEAM_DOCUMENT_REQUEST, aimed, options()), (next) => keepDocument(next, aimed?.target)),
+      ask(STATUS_REQUEST, () => plugin.request(STATUS_REQUEST, aimed, options()), (next) => current() && set(status, next)),
+      ask(TEAM_LIST_REQUEST, () => plugin.request(TEAM_LIST_REQUEST, aimed, options()), (next) => current() && set(listing, next)),
+      ask(TEAM_STATUS_REQUEST, () => plugin.request(TEAM_STATUS_REQUEST, aimed, options()), (next) => current() && set(detail, next)),
+      ask(TEAM_DOCUMENT_REQUEST, () => plugin.request(TEAM_DOCUMENT_REQUEST, aimed, options()), (next) => current() && keepDocument(next, aimed?.target)),
       // The command the owner pastes to bind the lead is asked of the same file as everything else
       // on this screen, so the line and the fields above it cannot end up describing two files.
-      ask(BIND_COMMAND_REQUEST, () => plugin.request(BIND_COMMAND_REQUEST, aimed, options()), (next) => set(bind, next)),
+      ask(BIND_COMMAND_REQUEST, () => plugin.request(BIND_COMMAND_REQUEST, aimed, options()), (next) => current() && set(bind, next)),
       // The agent, model and effort pickers draw from the worker's last host gather; the panel
       // asks the host through no door but this one.
       ask(AGENT_CHOICES_REQUEST, () => plugin.request(AGENT_CHOICES_REQUEST, undefined, options()), (next) => set(agentChoices, next)),
     ]);
   } finally {
     set(asked, true);
-    // The card draws one box and no line of its own about the path, so the file the screen is
-    // reading names itself in that box. Only an empty box is filled: text a person is working on is
-    // left exactly as they left it, and pressing Open is what settles on it.
-    if (read(targetDraft) === "") {
-      const found = openPath();
-      if (found !== null) set(targetDraft, found);
+    // A run that is no longer current leaves the screen to the run or the press that replaced it.
+    if (current()) {
+      // The card draws one box and no line of its own about the path, so the file the screen is
+      // reading names itself in that box. Only an empty box is filled: text a person is working on is
+      // left exactly as they left it, and pressing Open is what settles on it.
+      if (read(targetDraft) === "") {
+        const found = openPath();
+        if (found !== null) set(targetDraft, found);
+      }
+      const answer = read(detail);
+      if (!tabPlaced && answer !== null) {
+        tabPlaced = true;
+        // A file that is not a team opens on File & setup, where the box that names another file
+        // sits. Only while the panel still stands where `setup` left it: a person who has since
+        // chosen a tab chose it knowing what the screen holds.
+        if (answer.state !== "team" && read(tab) === TAB_TEAM) set(tab, TAB_FILE);
+      }
+      set(busy, false);
     }
-    const answer = read(detail);
-    if (!tabPlaced && answer !== null) {
-      tabPlaced = true;
-      // A file that is not a team opens on File & setup, where the box that names another file
-      // sits. Only while the panel still stands where `setup` left it: a person who has since
-      // chosen a tab chose it knowing what the screen holds.
-      if (answer.state !== "team" && read(tab) === TAB_TEAM) set(tab, TAB_FILE);
-    }
-    set(busy, false);
   }
-  void askBotHoldsTeam();
+  if (current()) void askBotHoldsTeam();
 }
 
 /**
@@ -2602,13 +2613,17 @@ async function executeDelete(path: string): Promise<void> {
     // The delete is addressed to the file the confirm named, and guarded by the bytes the screen read.
     const result: DeleteTeamResult = await plugin.request(DELETE_TEAM_REQUEST, { target: { path }, baseHash: opened.hash }, options());
     if (result.ok) {
+      // The file is gone, so the screen goes back to choosing a team. A read the worker's change
+      // event started against the deleted path may still be out; moving the run on drops its answers.
+      loadVersion += 1;
       set(confirmingDelete, false);
       set(deleteRefusal, null);
       set(openedTeamFile, "");
-      set(targetDraft, "");
       set(target, undefined);
-      set(busy, false);
-      await reload();
+      set(document, null);
+      set(draft, null);
+      set(detail, null);
+      startNewTeam();
       return;
     }
     set(deleteRefusal, result.reason);

@@ -6,7 +6,7 @@ import { mockHost, mount, type TestPanel } from "orca/testing";
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
 import * as panel from "../src/panel/panel.tsx";
 import * as worker from "../src/worker/main.ts";
-import { DELETE_TEAM_REQUEST, type DeleteTeamResult } from "../src/shared/protocol.ts";
+import { DELETE_TEAM_REQUEST, TEAM_CHANGED_EVENT, type DeleteTeamResult } from "../src/shared/protocol.ts";
 import { validTeamText } from "./team-fixtures.ts";
 import { chooseInitialTeam } from "./panel-start.ts";
 import { mockOrca } from "./worker-host.ts";
@@ -36,7 +36,9 @@ function drawn(view: TestPanel): string[] {
   return strings;
 }
 
-function setupTest(tree: TempTree) {
+type Handlers = Record<string, (...args: unknown[]) => Promise<unknown>>;
+
+function setupTest(tree: TempTree, wrap?: (requests: Handlers) => void) {
   const deps: worker.WorkerDeps = {
     ...worker.productionDeps(),
     env: {},
@@ -46,6 +48,7 @@ function setupTest(tree: TempTree) {
   const orca = mockOrca();
   worker.activateWorker(orca.api, deps);
   const requests = Object.fromEntries(orca.requests);
+  wrap?.(requests as Handlers);
   const host = mockHost({ requests });
   return { deps, host, orca };
 }
@@ -85,7 +88,57 @@ test("confirm deletes the team file and the panel no longer shows the team", asy
 
       assert.equal(existsSync(file), false, "the team file is deleted from disk");
       assert.ok(!drawn(view).includes("Test team"), "the panel no longer shows the deleted team");
-      assert.ok(drawn(view).some((text) => text.includes("No team file")), "the panel shows the no-team state");
+      assert.ok(drawn(view).includes("New team"), "the panel is back on the screen that chooses or starts a team");
+    } finally {
+      await view.unmount();
+    }
+  } finally {
+    process.chdir(cwdBefore);
+    tree.remove();
+  }
+});
+
+test("the worker's change event arriving before the delete's answer still leaves the start screen", async () => {
+  const tree = tempTree("agent-teams-panel-delete-");
+  const cwdBefore = process.cwd();
+  try {
+    process.chdir(tree.dir);
+    const file = tree.write(".orca/teams/echo.team.json", validTeamText());
+    // The live host posts the worker's `teamChanged` event before the delete's answer reaches the
+    // panel, and the reads that event starts answer after it. Both are arranged here: the event is
+    // posted from inside the delete, and every read aimed at the deleted file answers late.
+    let view: TestPanel | undefined;
+    const { host } = setupTest(tree, (requests) => {
+      for (const [name, handler] of Object.entries(requests)) {
+        requests[name] = async (...args) => {
+          const answer = await handler(...args);
+          if (name === DELETE_TEAM_REQUEST) {
+            const result = answer as DeleteTeamResult;
+            if (result.ok) void view?.post(TEAM_CHANGED_EVENT, { path: result.path, reason: "deleted" });
+            return answer;
+          }
+          const input = args[0] as { target?: { path?: string } } | undefined;
+          if (input?.target?.path === file && !existsSync(file)) await new Promise((done) => setTimeout(done, 50));
+          return answer;
+        };
+      }
+    });
+    view = await mount(panel, { host, persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: file } } });
+
+    try {
+      await chooseInitialTeam(view, file);
+      assert.ok(drawn(view).includes("Test team"), "the panel opened the team file");
+      assert.equal(await showTab(view, "file"), true);
+      await view.press({ type: "Button", text: "Delete team" });
+      await view.settled();
+      await view.press({ type: "Button", text: "Delete" });
+      await view.settled();
+      await new Promise((done) => setTimeout(done, 150));
+      await view.settled();
+
+      assert.equal(existsSync(file), false, "the team file is deleted from disk");
+      assert.ok(drawn(view).includes("New team"), "the panel is on the start screen");
+      assert.ok(!drawn(view).some((text) => text.includes(file)), "nothing on the screen names the deleted file");
     } finally {
       await view.unmount();
     }
