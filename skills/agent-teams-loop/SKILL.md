@@ -16,8 +16,9 @@ work in one Run on one Orca: a terminal handle belongs to the server that issued
 
 ## Dispatch
 
-Give each assignment one coherent, checkable outcome and one writer per scope. Independent
-assignments may run together; do not have a reader inspect files while a writer changes them.
+Give each assignment one coherent, checkable outcome, and at most one writer per scope; a team
+of readers needs none. Independent assignments may run together; do not have a reader inspect
+files while a writer changes them.
 Workers report and ask questions to you; they do not start their own workers.
 
 Start every ready, independent assignment together, then end your turn. Orca wakes you when a
