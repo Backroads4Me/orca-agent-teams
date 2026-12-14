@@ -1164,6 +1164,7 @@ test("the panel and the worker are wired by the names they are meant to use", ()
       "agent-teams.botChoices",
       "agent-teams.botInstall",
       "agent-teams.createTeam",
+      "agent-teams.deleteTeam",
       "agent-teams.newTeamPreview",
       "agent-teams.recheck",
       "agent-teams.saveDocument",

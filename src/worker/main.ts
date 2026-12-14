@@ -64,6 +64,9 @@ import { gateIssues, validateTeam, type HostFactsAnswer, type ValidationIssue } 
 import { isReadCause, isTeamFileName, type AimedPathRefusal, type ReadCause } from "../shared/team-target.ts";
 import {
   CREATE_TEAM_REQUEST,
+  DELETE_TEAM_REQUEST,
+  type DeleteTeamInput,
+  type DeleteTeamResult,
   AGENT_CHOICES_REQUEST,
   BIND_COMMAND_REQUEST,
   BOT_INSTALL_REQUEST,
@@ -1281,6 +1284,34 @@ export async function createTeamFromPreset(deps: WorkerDeps, input: CreateTeamIn
 }
 
 /**
+ * Delete the team file on screen: the panel's Delete press, and nothing else.
+ *
+ * The file is found the way a save finds it, through `typedTeamFile` and `writeTarget`, so a delete
+ * can reach exactly the files a save could write and refuses the names a save refuses. Two more
+ * guards stand before the file is removed: a symlink is refused, because removing it would leave
+ * the team it points at in place while the screen said it was gone, and the bytes standing at the
+ * path have to answer to the hash the screen read, so a file somebody changed since is kept.
+ * Only the file is removed. The bot the team was installed on is not asked anything.
+ */
+export function deleteTeam(deps: WorkerDeps, input: DeleteTeamInput | undefined): DeleteTeamResult {
+  const aim = typedTeamFile(deps.roots, typedText(input));
+  if (aim.kind !== "file") return { ok: false, reason: "the request names no team file to delete" };
+  if (typeof input?.baseHash !== "string" || input.baseHash === "") {
+    return { ok: false, reason: "the request carries no baseHash, so the file has nothing to be compared against before it is deleted" };
+  }
+  if (underPluginCheck(deps.env)) return { ok: false, reason: "a plugin check deletes no files" };
+  const aimed = writeTarget(deps, aim.path);
+  if (!aimed.ok) return { ok: false, reason: aimed.reason };
+  const { path, text } = aimed.loaded;
+  const entry = deps.writeFs.entry(path);
+  if (entry.kind === "symlink") return { ok: false, reason: `${path} is a symlink, so nothing was deleted` };
+  if (entry.kind !== "file") return { ok: false, reason: `${path} is not a regular file, so nothing was deleted` };
+  if (fileHash(text) !== input.baseHash) return { ok: false, reason: `${path} changed after it was read, so nothing was deleted` };
+  deps.writeFs.remove(path);
+  return { ok: true, path };
+}
+
+/**
  * The request names this worker answers, enforced where a name is registered.
  *
  * `WORKER_REQUESTS` is the whole vocabulary: the panel reads, and nothing else.
@@ -1565,6 +1596,11 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     const host = await agentFacts.facts();
     const result = await createTeamFromPreset(deps, input, host);
     if (result.status === "saved") postTeamChanged(result);
+    return result;
+  });
+  registerRequest(DELETE_TEAM_REQUEST, (input: DeleteTeamInput | undefined) => {
+    const result = deleteTeam(deps, input);
+    if (result.ok) orca.panels.post(TEAM_CHANGED_EVENT, { path: result.path, reason: "deleted" });
     return result;
   });
 

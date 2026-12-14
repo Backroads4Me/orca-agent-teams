@@ -41,6 +41,7 @@ import {
   BOT_CHOICES_REQUEST,
   BOT_INSTALL_REQUEST,
   CREATE_TEAM_REQUEST,
+  DELETE_TEAM_REQUEST,
   NEW_TEAM_PREVIEW_REQUEST,
   PANEL_REQUESTS,
   RECHECK_REQUEST,
@@ -53,6 +54,7 @@ import {
   type BindCommandAnswer,
   type BotChoices,
   type BotInstallAnswer,
+  type DeleteTeamResult,
   type NewTeamPreview,
   type PanelRequestName,
   type SetMemberResult,
@@ -285,6 +287,11 @@ async function screenFor(spec: ScenarioSpec): Promise<PanelCheckScreen> {
       presetId: preset.id,
       target: { path: "   " },
     });
+    // A delete that names no file earns the worker's refusal, so the check deletes nothing.
+    const declinedDelete = await ask<DeleteTeamResult>(orca, DELETE_TEAM_REQUEST, {
+      baseHash: document.state === "document" ? document.hash : "",
+      target: { path: "   " },
+    });
 
     const requests: Record<PanelRequestName, unknown> = {
       [STATUS_REQUEST]: status,
@@ -299,6 +306,7 @@ async function screenFor(spec: ScenarioSpec): Promise<PanelCheckScreen> {
       [RECHECK_REQUEST]: recheck,
       [SAVE_DOCUMENT_REQUEST]: unchanged,
       [CREATE_TEAM_REQUEST]: declinedCreate,
+      [DELETE_TEAM_REQUEST]: declinedDelete,
     };
 
     if (spec.pressed === "save") {
@@ -355,6 +363,7 @@ const ANSWER_TYPE: Record<PanelRequestName, string> = {
   [BOT_INSTALL_REQUEST]: "BotInstallAnswer",
   [AGENT_CHOICES_REQUEST]: "AgentChoices",
   [BOT_CHOICES_REQUEST]: "BotChoices",
+  [DELETE_TEAM_REQUEST]: "DeleteTeamResult",
 };
 
 /** The const each request's answer is held under, named for the file it was read from. */
@@ -371,6 +380,7 @@ const ANSWER_CONST: Record<PanelRequestName, string> = {
   [BOT_INSTALL_REQUEST]: "BOT_INSTALL",
   [AGENT_CHOICES_REQUEST]: "CHOICES",
   [BOT_CHOICES_REQUEST]: "BOT_CHOICES",
+  [DELETE_TEAM_REQUEST]: "DELETE",
 };
 /** What the file behind a scenario is called, in the names of its answers. */
 const FIXTURE_NAME: Record<Fixture, string> = {
@@ -473,6 +483,7 @@ import type {
   BindCommandAnswer,
   BotChoices,
   BotInstallAnswer,
+  DeleteTeamResult,
   NewTeamPreview,
   SetMemberResult,
   TeamAnswer,

@@ -74,6 +74,8 @@ export const BOT_INSTALL_REQUEST = "agent-teams.botInstall" as const;
 export const AGENT_CHOICES_REQUEST = "agent-teams.agentChoices" as const;
 /** Ask which bots this Orca install has, for the field that chooses the lead's bot. */
 export const BOT_CHOICES_REQUEST = "agent-teams.botChoices" as const;
+/** Ask to delete the team file on screen, when its bytes still match the hash the panel read. */
+export const DELETE_TEAM_REQUEST = "agent-teams.deleteTeam" as const;
 
 /** The worker posts this after it has written a team file, so open panels re-read. */
 export const TEAM_CHANGED_EVENT = "agent-teams.teamChanged" as const;
@@ -90,7 +92,8 @@ export type PanelRequestName =
   | typeof BIND_COMMAND_REQUEST
   | typeof BOT_INSTALL_REQUEST
   | typeof AGENT_CHOICES_REQUEST
-  | typeof BOT_CHOICES_REQUEST;
+  | typeof BOT_CHOICES_REQUEST
+  | typeof DELETE_TEAM_REQUEST;
 
 /** Every panel request name, so a test can assert the check fixture answers all of them. */
 export const PANEL_REQUESTS: readonly PanelRequestName[] = [
@@ -106,6 +109,7 @@ export const PANEL_REQUESTS: readonly PanelRequestName[] = [
   BOT_INSTALL_REQUEST,
   AGENT_CHOICES_REQUEST,
   BOT_CHOICES_REQUEST,
+  DELETE_TEAM_REQUEST,
 ];
 
 /** The tones Orca's status bar item and badges accept; the worker may not invent others. */
@@ -546,6 +550,17 @@ export type SetMemberResult = {
 };
 
 /**
+ * What the panel sends to delete a team file: the file it names, and the hash of the bytes the
+ * screen read. The file is aimed at the way a save aims, and the hash guards it the same way.
+ */
+export type DeleteTeamInput = { baseHash: string } & TargetedRequest;
+
+/** A delete's answer: the file that was removed, or the reason nothing was. */
+export type DeleteTeamResult =
+  | { ok: true; path: string }
+  | { ok: false; reason: string };
+
+/**
  * The team files the plugin knows of. A listing, not a switcher: the worker resolves which one.
  *
  * `origin` says how the listed file was chosen, and the card must say it. "The plugin's own
@@ -735,6 +750,7 @@ declare module "orca" {
     [AGENT_CHOICES_REQUEST]: { input: undefined; output: AgentChoices };
     // The bot choices read the owner's bot listing, which the worker asks Orca for and never writes.
     [BOT_CHOICES_REQUEST]: { input: undefined; output: BotChoices };
+    [DELETE_TEAM_REQUEST]: { input: DeleteTeamInput; output: DeleteTeamResult };
   }
 
   interface PluginPanelEvents {

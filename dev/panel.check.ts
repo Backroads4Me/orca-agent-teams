@@ -21,6 +21,7 @@ import type {
   BindCommandAnswer,
   BotChoices,
   BotInstallAnswer,
+  DeleteTeamResult,
   NewTeamPreview,
   SetMemberResult,
   TeamAnswer,
@@ -95,6 +96,7 @@ const BOT_CHOICES: BotChoices = {
     {"id":"9f2c4d81-7ab6-4c03-9d15-2e6b0a4f7c13","name":"Second bot"},
   ],
 };
+const DELETE: DeleteTeamResult = {"ok":false,"reason":"the request names no team file to delete"};
 const STATUS_HEALTHY: WorkerStatus = {
   "checked": true,
   "team": {
@@ -548,6 +550,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-teams.botInstall": BOT_INSTALL_ABSENT,
       "agent-teams.agentChoices": CHOICES,
       "agent-teams.botChoices": BOT_CHOICES,
+      "agent-teams.deleteTeam": DELETE,
     },
   },
   /** The start screen before the fixture team is chosen. */
@@ -565,6 +568,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-teams.botInstall": BOT_INSTALL,
       "agent-teams.agentChoices": CHOICES,
       "agent-teams.botChoices": BOT_CHOICES,
+      "agent-teams.deleteTeam": DELETE,
     },
   },
   /** The start screen before the two-member fixture is chosen. */
@@ -582,6 +586,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-teams.botInstall": BOT_INSTALL,
       "agent-teams.agentChoices": CHOICES,
       "agent-teams.botChoices": BOT_CHOICES,
+      "agent-teams.deleteTeam": DELETE,
     },
   },
   /** The start screen before the non-text fixture is chosen. */
@@ -599,6 +604,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-teams.botInstall": BOT_INSTALL,
       "agent-teams.agentChoices": CHOICES,
       "agent-teams.botChoices": BOT_CHOICES,
+      "agent-teams.deleteTeam": DELETE,
     },
   },
   /** The start screen before the refused fixture is chosen. */
@@ -616,6 +622,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-teams.botInstall": BOT_INSTALL_REFUSED,
       "agent-teams.agentChoices": CHOICES,
       "agent-teams.botChoices": BOT_CHOICES,
+      "agent-teams.deleteTeam": DELETE,
     },
   },
   /** The start screen offers the worker's preset choices. */
@@ -633,6 +640,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-teams.botInstall": BOT_INSTALL,
       "agent-teams.agentChoices": CHOICES,
       "agent-teams.botChoices": BOT_CHOICES,
+      "agent-teams.deleteTeam": DELETE,
     },
   },
   /** The start screen before the saved fixture is chosen. */
@@ -650,6 +658,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-teams.botInstall": BOT_INSTALL,
       "agent-teams.agentChoices": CHOICES,
       "agent-teams.botChoices": BOT_CHOICES,
+      "agent-teams.deleteTeam": DELETE,
     },
   },
 };

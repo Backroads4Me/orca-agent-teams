@@ -71,6 +71,7 @@ import {
   BIND_COMMAND_REQUEST,
   BOT_INSTALL_REQUEST,
   BOT_CHOICES_REQUEST,
+  DELETE_TEAM_REQUEST,
   FILE_LEFT_AS_IT_IS,
   isAimedPathRefusal,
   UNVERIFIED_WORD,
@@ -86,6 +87,7 @@ import {
   reportedCount,
   reportedIssues,
   type AimedPathRefusal,
+  type DeleteTeamResult,
   type SaveDocumentInput,
   type TeamAnswer,
   type TeamList,
@@ -247,6 +249,8 @@ const droppedEdits = atom<Notice[]>([]);
 const asked = atom(false);
 const busy = atom(false);
 const reloadMessage = atom("");
+const confirmingDelete = atom(false);
+const deleteRefusal = atom<string | null>(null);
 // The three tabs, by the values the strip carries. The header's folder button moves the screen to
 // File & setup, so a tab is a value the panel sets and not only one the person picks.
 const TAB_TEAM = "team";
@@ -519,6 +523,8 @@ async function load(): Promise<void> {
   set(notice, []);
   set(droppedEdits, []);
   set(botInstall, null);
+  set(confirmingDelete, false);
+  set(deleteRefusal, null);
   set(busy, true);
   const version = ++botChoicesVersion;
   set(botChoices, null);
@@ -834,6 +840,8 @@ export function setup(ctx: PanelContext): () => void {
   set(busy, false);
   set(reloadMessage, "");
   set(notice, []);
+  set(confirmingDelete, false);
+  set(deleteRefusal, null);
   openNewTeamSection(ask, options);
   ctx.subscriptions.push(plugin.on(TEAM_CHANGED_EVENT, () => {
     if (read(startingTeam)) void refreshStartFiles();
@@ -843,6 +851,8 @@ export function setup(ctx: PanelContext): () => void {
   return () => {
     botChoicesVersion += 1;
     set(draft, null);
+    set(confirmingDelete, false);
+    set(deleteRefusal, null);
   };
 }
 
@@ -1779,6 +1789,7 @@ function FileSetupTab({ answer }: { answer: TeamAnswer }): OrcaNode {
           its own callout above the tabs already carries the reason the worker gave. */}
       {team === null ? null : <BindCommandCard />}
       {team === null ? null : heldEntries(team.issues.filter((issue) => entryGroup(issue.layer) === "held"))}
+      {team === null ? null : <DeleteTeamCard path={team.path} />}
     </Stack>
   );
 }
@@ -2578,6 +2589,102 @@ function BindCommandCard(): OrcaNode {
           <Text muted>Then this registers the tool on the lead bot the saved file names:</Text>
           <Code block>{answer.addCommand}</Code>
         </Stack>
+      </Stack>
+    </Card>
+  );
+}
+
+async function executeDelete(path: string): Promise<void> {
+  const opened = read(document);
+  if (opened === null || opened.state !== "document") return;
+  set(busy, true);
+  try {
+    // The delete is addressed to the file the confirm named, and guarded by the bytes the screen read.
+    const result: DeleteTeamResult = await plugin.request(DELETE_TEAM_REQUEST, { target: { path }, baseHash: opened.hash }, options());
+    if (result.ok) {
+      set(confirmingDelete, false);
+      set(deleteRefusal, null);
+      set(openedTeamFile, "");
+      set(targetDraft, "");
+      set(target, undefined);
+      set(busy, false);
+      await reload();
+      return;
+    }
+    set(deleteRefusal, result.reason);
+  } catch (error) {
+    set(deleteRefusal, `the worker did not answer the delete: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    set(busy, false);
+  }
+}
+
+/** The card offering deletion of the current team file, with its confirm. */
+function DeleteTeamCard({ path }: { path: string }): OrcaNode {
+  const confirming = read(confirmingDelete);
+  const waiting = read(busy) || saving;
+  const hasUnsavedChanges = changesForDraft().length > 0;
+  const disabled = waiting || hasUnsavedChanges;
+  const refusal = read(deleteRefusal);
+
+  if (!confirming) {
+    return (
+      <Card title="Delete team" description={clipProp("Delete this team file from disk.")}>
+        <Stack gap="sm">
+          {refusal === null ? null : (
+            <Callout tone="danger" title="Could not delete team file" icon="error">
+              <Text muted>{clip(refusal)}</Text>
+            </Callout>
+          )}
+          <Row gap="sm" align="center" wrap>
+            <Button
+              {...REMOVE_BUTTON}
+              icon="delete"
+              disabled={disabled}
+              onPress={() => {
+                set(deleteRefusal, null);
+                set(confirmingDelete, true);
+              }}
+            >
+              Delete team
+            </Button>
+          </Row>
+        </Stack>
+      </Card>
+    );
+  }
+
+  return (
+    <Card title="Delete team" description={clipProp("Delete this team file from disk.")}>
+      <Stack gap="sm">
+        <Text>{clip(`Delete ${path}?`)}</Text>
+        <Text muted>{clip("The bot it was installed on is not changed.")}</Text>
+        {refusal === null ? null : (
+          <Callout tone="danger" title="Could not delete team file" icon="error">
+            <Text muted>{clip(refusal)}</Text>
+          </Callout>
+        )}
+        <Row gap="sm" align="center" wrap>
+          <Button
+            {...REMOVE_BUTTON}
+            icon="delete"
+            disabled={waiting}
+            onPress={() => void executeDelete(path)}
+          >
+            Delete
+          </Button>
+          <Button
+            {...SECONDARY_BUTTON}
+            icon="close"
+            disabled={waiting}
+            onPress={() => {
+              set(confirmingDelete, false);
+              set(deleteRefusal, null);
+            }}
+          >
+            Cancel
+          </Button>
+        </Row>
       </Stack>
     </Card>
   );
